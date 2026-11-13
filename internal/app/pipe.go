@@ -167,10 +167,21 @@ func StartStdinPipe(ctx context.Context, rwc io.ReadWriteCloser) {
 		})
 	}
 
+	// Join the watcher before returning: it reads and may close os.Stdin, so
+	// letting it outlive StartStdinPipe would race with a later call or test
+	// that swaps os.Stdin.
+	stopWatcher := make(chan struct{})
+	watcherDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		stdinCloser()
+		defer close(watcherDone)
+		select {
+		case <-ctx.Done():
+			stdinCloser()
+		case <-stopWatcher:
+		}
 	}()
 
 	bidirectionalCopy(stdinOut{os.Stdin, os.Stdout}, rwc)
+	close(stopWatcher)
+	<-watcherDone
 }
