@@ -28,8 +28,8 @@ func TestGenerateSelfSignedCert_KeyType(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected ECDSA private key, got %T", cert.PrivateKey)
 	}
-	if priv.Curve != elliptic.P256() {
-		t.Fatal("expected P-256 curve")
+	if priv.Curve != elliptic.P384() {
+		t.Fatal("expected P-384 curve")
 	}
 }
 

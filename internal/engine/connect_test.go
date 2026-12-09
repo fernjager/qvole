@@ -531,11 +531,11 @@ func TestProcessSpakeMsg_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("processSpakeMsg: %v", err)
 	}
-	if len(effMyPoint) != 65 {
-		t.Fatalf("effective my point len: %d, want 65", len(effMyPoint))
+	if len(effMyPoint) != pointLen {
+		t.Fatalf("effective my point len: %d, want %d", len(effMyPoint), pointLen)
 	}
-	if len(effPeerPoint) != 65 {
-		t.Fatalf("effective peer point len: %d, want 65", len(effPeerPoint))
+	if len(effPeerPoint) != pointLen {
+		t.Fatalf("effective peer point len: %d, want %d", len(effPeerPoint), pointLen)
 	}
 	if len(fp) != 32 {
 		t.Fatalf("fingerprint len: %d, want 32", len(fp))

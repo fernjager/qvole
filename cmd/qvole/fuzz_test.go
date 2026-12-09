@@ -178,7 +178,7 @@ func FuzzComputeShared(f *testing.F) {
 	f.Add(validPoint)
 	f.Add([]byte{})
 	f.Add(make([]byte, 1))
-	f.Add(make([]byte, 65))
+	f.Add(make([]byte, 97))
 	f.Add(make([]byte, 33))
 
 	f.Fuzz(func(t *testing.T, peerPointBytes []byte) {

@@ -48,17 +48,17 @@ func TestSPAKE2_PasswordToScalar_NotZero(t *testing.T) {
 }
 
 func TestSPAKE2_HashToCurve_Deterministic(t *testing.T) {
-	seed := []byte("qvole-spake2-M-v1")
-	x1, y1 := HashToCurve(elliptic.P256(), seed)
-	x2, y2 := HashToCurve(elliptic.P256(), seed)
+	seed := []byte("qvole-spake2-M-v2")
+	x1, y1 := HashToCurve(Curve, seed)
+	x2, y2 := HashToCurve(Curve, seed)
 	if x1.Cmp(x2) != 0 || y1.Cmp(y2) != 0 {
 		t.Fatal("HashToCurve not deterministic")
 	}
 }
 
 func TestSPAKE2_HashToCurve_OnCurve(t *testing.T) {
-	x, y := HashToCurve(elliptic.P256(), []byte("qvole-spake2-M-v1"))
-	if !elliptic.P256().IsOnCurve(x, y) {
+	x, y := HashToCurve(Curve, []byte("qvole-spake2-M-v2"))
+	if !Curve.IsOnCurve(x, y) {
 		t.Fatal("HashToCurve result not on P-256")
 	}
 }
@@ -108,8 +108,8 @@ func TestSPAKE2_State_RoundTrip(t *testing.T) {
 	if string(aliceShared) != string(bobShared) {
 		t.Fatal("shared secrets do not match")
 	}
-	if len(aliceShared) != 32 {
-		t.Fatalf("shared secret length %d, want 32", len(aliceShared))
+	if len(aliceShared) != 48 {
+		t.Fatalf("shared secret length %d, want 48", len(aliceShared))
 	}
 }
 
@@ -460,7 +460,7 @@ func TestSPAKE2_ComputeShared_InvalidPoint(t *testing.T) {
 		t.Fatal("expected error for short point")
 	}
 
-	invalidPoint := make([]byte, 65)
+	invalidPoint := make([]byte, 97)
 	invalidPoint[0] = 0x04
 	if _, err := s.ComputeShared(invalidPoint, true); err == nil {
 		t.Fatal("expected error for invalid point (all zeros)")
@@ -473,15 +473,15 @@ func TestSPAKE2_BlindedBytes_Length(t *testing.T) {
 		t.Fatalf("state: %v", err)
 	}
 	bm := s.BlindedBytesM()
-	if len(bm) != 65 {
-		t.Fatalf("blinded M bytes length %d, want 65", len(bm))
+	if len(bm) != 97 {
+		t.Fatalf("blinded M bytes length %d, want 97", len(bm))
 	}
 	if bm[0] != 0x04 {
 		t.Fatalf("expected uncompressed point marker 0x04, got 0x%02x", bm[0])
 	}
 	bn := s.BlindedBytesN()
-	if len(bn) != 65 {
-		t.Fatalf("blinded N bytes length %d, want 65", len(bn))
+	if len(bn) != 97 {
+		t.Fatalf("blinded N bytes length %d, want 97", len(bn))
 	}
 	if bn[0] != 0x04 {
 		t.Fatalf("expected uncompressed point marker 0x04, got 0x%02x", bn[0])
@@ -507,7 +507,7 @@ func TestSPAKE2_DeterministicBlindedBytes(t *testing.T) {
 }
 
 func TestSPAKE2_WeierstrassY_RoundTrip(t *testing.T) {
-	curve := elliptic.P256()
+	curve := Curve
 	x, y := HashToCurve(curve, []byte("test-seed"))
 	if y == nil {
 		t.Fatal("HashToCurve returned nil y")
@@ -546,10 +546,10 @@ func TestSPAKE2_ComputeShared_OffCurve(t *testing.T) {
 		t.Fatalf("state: %v", err)
 	}
 
-	offCurve := make([]byte, 65)
+	offCurve := make([]byte, 97)
 	offCurve[0] = 0x04
 	offCurve[1] = 0x01
-	offCurve[33] = 0x01
+	offCurve[49] = 0x01
 	if _, err := s.ComputeShared(offCurve, true); err == nil {
 		t.Fatal("expected error for point not on curve")
 	}
@@ -583,7 +583,7 @@ func TestSPAKE2_PasswordToScalar_LongPassword(t *testing.T) {
 	if s.Sign() == 0 {
 		t.Fatal("long password produced zero scalar")
 	}
-	if s.Cmp(elliptic.P256().Params().N) >= 0 {
+	if s.Cmp(Curve.Params().N) >= 0 {
 		t.Fatal("scalar >= curve order N")
 	}
 }
@@ -640,7 +640,7 @@ func TestSPAKE2_Destroy_ZerosFields(t *testing.T) {
 }
 
 func TestSPAKE2_HashToCurve_RetryOnZeroX(t *testing.T) {
-	curve := elliptic.P256()
+	curve := Curve
 	// Pick a seed whose SHA-256 mod p == 0; this is extremely unlikely
 	// but we verify the loop doesn't hang by testing that a candidate
 	// with x==0 (mod p) would cause a retry.
@@ -659,7 +659,7 @@ func TestSPAKE2_HashToCurve_RetryOnZeroX(t *testing.T) {
 }
 
 func TestSPAKE2_ComputeWeierstrassY_NilReturn(t *testing.T) {
-	curve := elliptic.P256()
+	curve := Curve
 	// ComputeWeierstrassY returns nil when the sqrt fails (y2 != rhs).
 	// For a given x, y^2 = x^3 - 3x + B mod p.
 	// About half of the x values have no quadratic residue (no y).
@@ -675,9 +675,9 @@ func TestSPAKE2_ComputeWeierstrassY_NilReturn(t *testing.T) {
 }
 
 func TestSPAKE2_ComputeWeierstrassY_RhsZero(t *testing.T) {
-	curve := elliptic.P256()
+	curve := Curve
 	// ComputeWeierstrassY returns nil when rhs is not a quadratic residue.
-	// For x=0 and x=1, P-256's rhs is not a square; expected to return nil.
+	// For x=0 and x=1, the rhs may not be a square; expected to return nil.
 	if y := ComputeWeierstrassY(curve, big.NewInt(0)); y != nil {
 		t.Logf("x=0 gave y=%s (unexpectedly on curve)", y)
 	}
@@ -685,14 +685,14 @@ func TestSPAKE2_ComputeWeierstrassY_RhsZero(t *testing.T) {
 		t.Logf("x=1 gave y=%s (unexpectedly on curve)", y)
 	}
 	// Use a known valid seed point to verify ComputeWeierstrassY produces correct y.
-	x, y := HashToCurve(curve, []byte("qvole-spake2-M-v1"))
+	x, y := HashToCurve(curve, []byte("qvole-spake2-M-v2"))
 	y2 := ComputeWeierstrassY(curve, x)
 	if y2 == nil || y2.Cmp(y) != 0 {
 		t.Fatal("ComputeWeierstrassY did not match HashToCurve y for M")
 	}
 }
 
-func TestSPAKE2_ComputeShared_Exact32BytePad(t *testing.T) {
+func TestSPAKE2_ComputeShared_ExactLengthPad(t *testing.T) {
 	s, err := NewState("test")
 	if err != nil {
 		t.Fatalf("state: %v", err)
@@ -706,8 +706,8 @@ func TestSPAKE2_ComputeShared_Exact32BytePad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compute shared: %v", err)
 	}
-	if len(aliceShared) != 32 {
-		t.Fatalf("shared length %d, want 32", len(aliceShared))
+	if len(aliceShared) != 48 {
+		t.Fatalf("shared length %d, want 48", len(aliceShared))
 	}
 }
 
@@ -766,8 +766,8 @@ func TestSPAKE2_NewState_EmptyPassword(t *testing.T) {
 		t.Fatalf("NewState empty password: %v", err)
 	}
 	bm := s.BlindedBytesM()
-	if len(bm) != 65 {
-		t.Fatalf("blinded M bytes length %d, want 65", len(bm))
+	if len(bm) != 97 {
+		t.Fatalf("blinded M bytes length %d, want 97", len(bm))
 	}
 	if bm[0] != 0x04 {
 		t.Fatalf("expected uncompressed point marker 0x04, got 0x%02x", bm[0])
@@ -776,8 +776,8 @@ func TestSPAKE2_NewState_EmptyPassword(t *testing.T) {
 		t.Fatal("blinded M point not on curve for empty password")
 	}
 	bn := s.BlindedBytesN()
-	if len(bn) != 65 {
-		t.Fatalf("blinded N bytes length %d, want 65", len(bn))
+	if len(bn) != 97 {
+		t.Fatalf("blinded N bytes length %d, want 97", len(bn))
 	}
 	if bn[0] != 0x04 {
 		t.Fatalf("expected uncompressed point marker 0x04, got 0x%02x", bn[0])
@@ -885,7 +885,7 @@ func TestSPAKE2_NoOfflineOracle(t *testing.T) {
 
 	for _, candidate := range wrongCandidates {
 		pwScalar := PasswordToScalar(candidate)
-		candX, candY := Curve.ScalarMult(tX, tY, scalarBytes32(pwScalar))
+		candX, candY := Curve.ScalarMult(tX, tY, scalarBytes(pwScalar))
 		if candX.Cmp(deltaX) == 0 && candY.Cmp(deltaY) == 0 {
 			t.Fatalf("offline oracle matched for wrong candidate %q: "+
 				"scalar reuse regression?", candidate)
@@ -897,7 +897,7 @@ func TestSPAKE2_NoOfflineOracle(t *testing.T) {
 	// which has probability ~1/2^256). A match would indicate a regression
 	// to the old single-scalar behavior.
 	correctScalar := PasswordToScalar(correctPassword)
-	correctX, correctY := Curve.ScalarMult(tX, tY, scalarBytes32(correctScalar))
+	correctX, correctY := Curve.ScalarMult(tX, tY, scalarBytes(correctScalar))
 	if correctX.Cmp(deltaX) == 0 && correctY.Cmp(deltaY) == 0 {
 		t.Fatal("correct password matched delta; single-scalar regression?")
 	}
@@ -978,4 +978,62 @@ func mustConfirm(t *testing.T, key, myPoint, peerPoint, nonce, senderFP, receive
 		t.Fatalf("ComputeConfirm: %v", err)
 	}
 	return confirm
+}
+
+// TestSPAKE2_GoldenVectors pins protocol 0.3 (P-384) outputs. Any change to
+// hash-to-curve, the password KDF, scalar reduction, point encoding or the
+// shared-secret encoding breaks wire compatibility and must fail here.
+// Independent implementations pin the same values.
+func TestSPAKE2_GoldenVectors(t *testing.T) {
+	hexOf := func(b []byte) string { return hex.EncodeToString(b) }
+	seq := func(start byte) *big.Int {
+		b := make([]byte, wideLen)
+		for i := range b {
+			b[i] = start + byte(i)
+		}
+		s := new(big.Int).SetBytes(b)
+		return s.Mod(s, Curve.Params().N)
+	}
+	want := map[string]string{
+		"Mx":     "a570d2b54840700e2cad33874f03d18dd2a7427030ac04528bb11edd1b6cda874d6f96a384417c7fecf97f676e1fe335",
+		"My":     "62cb2ad6abdc57f8dea37d4871e3bc42c4d7b80d00375577902189d253a7c88d27f910a2d1689fa05b7459a41ed9ea57",
+		"Nx":     "92b978277e9d6e9aee25f875c924ae3c0182e907a1c6c85de5ee68ed533adbf8ce46b4e6368436332f8f287f642c8df8",
+		"Ny":     "ea7c19cbba01627225abea932cbe5ee8e57ddefbd18d00bae34d3bbf48d398c390436d2228eb6a5891b446eb651a27ef",
+		"pw":     "c3f600ad4346bb465a36b01a6e0defecf31aad2317038e95a062ff79875e9181e932145829169d444f6e414b65733f39",
+		"aM":     "04d15862ef24692b51a80b9c5acb5ecec00fa07537d0018b206e5781731583143a75477fae07addef374dc43cb9e77af53f95fb1de973181be9441e6ff821946af2f0ba42b229e8553d43e781fb0808313dfe80cf1587e60c6a35ae87181a4f253",
+		"aN":     "0424a7ad8ab18df4366d744a5ff2b6c90a6f43b8010e62457f97ad1a4b71d58f42cd20104e5ebc4ba27adc852147854d00147b5cdda17f85e930c25eb77b5945b2d9fe353080c260798b98fba615797e6bef4f2c6ad369035ea34ee641644e5999",
+		"bM":     "043b2945506410ecef2de3bfac9f62060fcdfc539beb2a76b166fefd911c558ba0412a34c0b49137423eaddf432a108f7202040031f5c0212fb79553f58f0e2e1bf45a407f7e74470d661fdd3e7499e75932a9506ca162c0e08947ad643c4c6f38",
+		"bN":     "0456fbf67448e97dd7f1d4887f6f37bdbc74d5921b615a75866068a02dbf7043959b9ca11f2301f9b31b23d8ce78c51e4958248d3416c667dace5f2228a301de22756bef383b7c93f6844402a29d4a60ae2eeb7af6ee5138782290d58a273c7ece",
+		"shared": "576582112a530ff9aae390da990039b0450d330b03dc3d20de7261c485b48e1f9f7f14625933c16931ac8a8ad2f96635",
+	}
+	if kdfIterations != 600000 {
+		t.Skip("golden vectors assume the default 600000 KDF iterations")
+	}
+	pw := PasswordToScalar("7311-golden-vector-test")
+	a := newStateFromScalars(Curve, pw, seq(0x01), seq(0x41))
+	b := newStateFromScalars(Curve, pw, seq(0x81), seq(0xc1))
+	sa, err := a.ComputeShared(b.BlindedBytesM(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := b.ComputeShared(a.BlindedBytesN(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{
+		"Mx": hexOf(scalarBytes(Mx)), "My": hexOf(scalarBytes(My)),
+		"Nx": hexOf(scalarBytes(Nx)), "Ny": hexOf(scalarBytes(Ny)),
+		"pw": hexOf(scalarBytes(pw)),
+		"aM": hexOf(a.BlindedBytesM()), "aN": hexOf(a.BlindedBytesN()),
+		"bM": hexOf(b.BlindedBytesM()), "bN": hexOf(b.BlindedBytesN()),
+		"shared": hexOf(sa),
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %s, want %s", k, got[k], v)
+		}
+	}
+	if hexOf(sb) != hexOf(sa) {
+		t.Error("shared secrets differ between roles")
+	}
 }

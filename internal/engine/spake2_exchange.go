@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	pointLen         = 65
+	pointLen         = 97 // uncompressed P-384 point
 	spake2PayloadLen = pointLen*2 + fingerprintSize
 	fingerprintSize  = 32
 	// maxCandidates bounds online password guessing. Every distinct SPAKE2
@@ -31,7 +31,7 @@ const (
 	maxBufferedConfirms = 200
 	readBufferSize      = 1500
 	// maxInboundMSGDPerSecond bounds work an on-path/malicious relay can
-	// force: each SPAKE2 point costs P-256 operations and each confirm can be
+	// force: each SPAKE2 point costs P-384 operations and each confirm can be
 	// tried against every candidate. Legitimate room traffic is far below this
 	// (the relay caps each client at 10 msg/s and a room at 20 clients).
 	maxInboundMSGDPerSecond = 500

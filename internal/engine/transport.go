@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	// Protocol 0.2 binds both peers' certificate fingerprints into the
-	// SPAKE2 session key and confirm HMAC. It is intentionally wire-breaking:
-	// 0.1 peers must not be allowed to negotiate the vulnerable handshake.
-	ProtocolVersion                       = "0.2"
+	// Protocol 0.3 moves SPAKE2 and the TLS certificates from P-256 to
+	// P-384 and requires the hybrid post-quantum TLS key exchange. It is
+	// intentionally wire-breaking, like 0.2 (which bound both certificate
+	// fingerprints into the SPAKE2 session key and confirm HMAC).
+	ProtocolVersion                       = "0.3"
 	defaultKeepAlivePeriod                = 5 * time.Second
 	defaultMaxIdleTimeout                 = 2 * time.Minute
 	defaultHandshakeIdleTimeout           = 30 * time.Second
@@ -33,6 +34,12 @@ const (
 func baseTLSConfig(cert tls.Certificate, peerFingerprint []byte, clientAuth tls.ClientAuthType) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
+		// Require the hybrid post-quantum key exchange (X25519 + ML-KEM-768)
+		// so recorded traffic stays confidential against a future quantum
+		// adversary. qvole only talks to qvole, so there is no classical
+		// fallback: a peer that cannot do X25519MLKEM768 fails the handshake
+		// rather than silently downgrading.
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 		// VerifyPeerCertificate is not invoked for resumed TLS sessions, so a
 		// session ticket could bypass the pinned-fingerprint check if a config
 		// were ever reused (or a caller supplied a ClientSessionCache). qvole

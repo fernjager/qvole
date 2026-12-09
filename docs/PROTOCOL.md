@@ -149,48 +149,65 @@ reset-on-failure.
 
 Each peer:
 
-1. Generates an ephemeral random 256-bit scalar.
-2. Derives a **password scalar** from the code via PBKDF2-HMAC-SHA256
-   (600,000 iterations by default, tunable via `QVOLE_KDF_ITERATIONS`)
-   reduced modulo the P-256 curve order. Both peers must use the same
-   iteration count.
-3. Computes two **blinded points**:
-   - `(scalar · G) + (password scalar · M)`, where G is the standard P-256
-     generator and M is a domain-separated custom generator.
-   - `(scalar · G) + (password scalar · N)`, using the second domain-separated
-     generator N.
-4. Serializes both points as uncompressed 65-byte P-256 points (`04 || X || Y`).
-5. Appends its SHA-256 certificate fingerprint (32 bytes) to the payload.
-6. Sends the 162-byte payload to the relay.
+Protocol 0.3 runs SPAKE2 over **NIST P-384** (0.2 used P-256).
 
-**Payload layout (162 bytes):**
+1. Generates two independent ephemeral scalars, one for each blinded point,
+   each by reducing 64 random bytes modulo the P-384 group order (bias below
+   2^-128).
+2. Derives a **password scalar** from the code: PBKDF2-HMAC-SHA512 over
+   `"qvole-spake2-pw:" || code` with salt `"qvole-spake2-p384-pw:"`
+   (600,000 iterations by default, tunable via `QVOLE_KDF_ITERATIONS`),
+   64-byte output reduced modulo the P-384 group order (retrying with a
+   counter on zero). Both peers must use the same iteration count.
+3. Computes two **blinded points**:
+   - `(scalarM · G) + (password scalar · M)`, where G is the standard P-384
+     generator and M is a domain-separated custom generator.
+   - `(scalarN · G) + (password scalar · N)`, using the second domain-separated
+     generator N.
+
+   M and N come from hash-and-increment over the seeds `"qvole-spake2-M-v2"`
+   and `"qvole-spake2-N-v2"`. The candidate is
+   `x = SHA-384(SHA-384(seed) || BE64(counter)) mod p`, and
+   `y = (x³ − 3x + b)^((p+1)/4) mod p`. Counters are tried in order until
+   `y² = x³ − 3x + b`.
+4. Serializes both points as uncompressed 97-byte P-384 points (`04 || X || Y`).
+5. Appends its SHA-256 certificate fingerprint (32 bytes) to the payload.
+6. Sends the 226-byte payload to the relay.
+
+**Payload layout (226 bytes):**
 
 ```
  Offset  Size  Field
  ──────  ────  ─────
- 0       65    Uncompressed P-256 M-blinded point (04 || X || Y)
- 65      65    Uncompressed P-256 N-blinded point (04 || X || Y)
- 130     32    SHA-256 certificate fingerprint
+ 0       97    Uncompressed P-384 M-blinded point (04 || X || Y)
+ 97      97    Uncompressed P-384 N-blinded point (04 || X || Y)
+ 194     32    SHA-256 certificate fingerprint
 ```
+
+Golden vectors for generator derivation, the password scalar, blinded points
+and the shared secret are pinned in `spake2/spake2_test.go`
+(`TestSPAKE2_GoldenVectors`) for independent implementations to check
+against.
 
 Sent as `MSG <room> spake2 <hex>\n` and retransmitted every 2 s continuously;
 duplicate points from the same peer are deduplicated by point value.
 
 **On receipt**, the peer:
 
-1. Validates both points are on the P-256 curve.
+1. Validates both points are on the P-384 curve.
 2. Determines role: `bytes.Compare(myPointM, peerPointM) > 0` → server (uses N generator),
    otherwise → client (uses M generator).
 3. Unblinds: subtracts (password scalar · appropriate generator) from the received point.
 4. Multiplies the result by its own random scalar to produce a shared point.
-5. The X-coordinate of the shared point becomes the shared secret.
+5. The X-coordinate of the shared point (48 bytes, zero-padded) becomes the
+   shared secret.
 
 #### 2b. Session Key Derivation
 
 From the shared secret, two keys are derived via HKDF-SHA256:
 
 ```
-shared secret (32 bytes, zero-padded)
+shared secret (48 bytes, zero-padded)
     │
     └── HKDF-SHA256(secret, salt, info="qvole-spake2-session") ── 64 bytes
             │
@@ -210,7 +227,7 @@ from substituting the fingerprint field in the SPAKE2 payload.
 isServer = bytes.Compare(myPointM, peerPointM) > 0
 ```
 
-Lexicographic comparison of the 65-byte uncompressed M-blinded point bytes.
+Lexicographic comparison of the 97-byte uncompressed M-blinded point bytes.
 Guarantees opposite server/client roles without an extra message or relay
 involvement.
 
@@ -334,13 +351,16 @@ Peer A (server)                           Peer B (client)
 
 **TLS configuration:**
 - **Min version:** TLS 1.3.
-- **Certificates:** Ephemeral self-signed ECDSA P-256, generated per connection.
+- **Key exchange:** `X25519MLKEM768` only (hybrid X25519 + ML-KEM-768). No
+  classical fallback; a peer that does not offer it fails the handshake.
+- **Certificates:** Ephemeral self-signed ECDSA P-384 (signature scheme
+  `ecdsa_secp384r1_sha384`), generated per connection.
   The certificate fingerprints were exchanged inside the SPAKE2 blinded point
   payload, binding the TLS session to the PAKE.
 - **Peer verification:** `InsecureSkipVerify: true` disables standard CA-chain
   validation. Instead, a custom callback compares `SHA-256(peer's DER cert)`
   against the fingerprint from SPAKE2 using constant-time comparison.
-- **ALPN:** `"qvole-v0.2"`.
+- **ALPN:** `"qvole-v0.3"`.
 - **Mutual auth:** Server requires client certificate; client sends its cert.
 - **No uni-directional streams:** `MaxIncomingUniStreams = -1` (quic-go
   clamps negative values to 0; a literal `0` would select the default of 100).
@@ -545,11 +565,11 @@ acknowledgements, and no delivery ordering. Peers retransmit to overcome loss
 ```
  Offset  Size  Field
  ──────  ────  ─────
- 0       65    Uncompressed P-256 M-blinded point (04 || X || Y)
- 65      65    Uncompressed P-256 N-blinded point (04 || X || Y)
- 130     32    SHA-256 certificate fingerprint
+ 0       97    Uncompressed P-384 M-blinded point (04 || X || Y)
+ 97      97    Uncompressed P-384 N-blinded point (04 || X || Y)
+ 194     32    SHA-256 certificate fingerprint
  ──────  ────  ─────
- Total   162
+ Total   226
 ```
 
 ### 3.3 SPAKE2 Confirm Payload
@@ -657,13 +677,21 @@ Wire compatibility is gated **only** by the ALPN string, which is derived from
 the protocol version, not the software version. Peers negotiate the protocol
 version via TLS ALPN; the relay is unaware of versioning.
 
-**ALPN string:** `"qvole-v<MAJOR>.<MINOR>"` (e.g. `"qvole-v0.2"`).
+**ALPN string:** `"qvole-v<MAJOR>.<MINOR>"` (e.g. `"qvole-v0.3"`).
 
 The `ProtocolVersion` constant (`internal/engine/transport.go`) is
 hand-maintained and bumped **only** when the wire format changes: SPAKE2 layout,
 relay message format, certificate algorithm, domain separation strings, or the
-ALPN string itself. Peers that don't agree on `MAJOR.MINOR` fail during the TLS
-handshake with an ALPN mismatch before any application data flows.
+ALPN string itself. Peers that don't agree on `MAJOR.MINOR` fail before any
+application data flows. A change to the SPAKE2 curve or encoding (as in
+`0.2 → 0.3`) already stops the relay exchange from matching, so those peers
+time out during the exchange rather than reaching the TLS ALPN check.
+
+| Protocol | Changes |
+|---|---|
+| `0.3` | SPAKE2 and certificates on P-384; hybrid `X25519MLKEM768` TLS key exchange required |
+| `0.2` | Both certificate fingerprints bound into the SPAKE2 session key and confirm |
+| `0.1` | Initial protocol |
 
 | Protocol bump | Example | Meaning |
 |---------------|---------|----------|
@@ -736,7 +764,7 @@ use a command that writes before it reads (most do); avoid `cat` and a bare
 
 A real fix writes a small application-level header immediately after
 `OpenStreamSync`, as the tunnel data stream already does, and strips it on read.
-Because pipe and exec are currently wire-compatible with `0.1.x` peers over
-ALPN `qvole-v0.2` (section 6), adding a header is wire-breaking and requires
-either a protocol version bump or an explicit capability negotiated during the
+Adding a header changes the stream format for every peer speaking
+ALPN `qvole-v0.3` (section 6), so it is wire-breaking and requires either a
+protocol version bump or an explicit capability negotiated during the
 handshake.

@@ -110,7 +110,7 @@ primitives:
 
 ### SPAKE2: Password-Authenticated Key Exchange
 
-Each peer sends a blinded elliptic curve point. From the pair
+Each peer sends a blinded P-384 elliptic curve point. From the pair
 they derive a shared secret that nobody else can compute, not even the relay. The code
 *is* the credential, and after the handshake its role is done.
 
@@ -118,7 +118,8 @@ they derive a shared secret that nobody else can compute, not even the relay. Th
 
 A single UDP socket supports multiple independent byte streams with no head-of-line blocking,
 built-in TLS 1.3, independent flow control per stream. Every connection is always
-encrypted and always authenticated.
+encrypted and always authenticated. The TLS key exchange is the hybrid post-quantum X25519MLKEM768,
+so recorded traffic stays private even against a future quantum computer.
 
 ### UDP Hole Punching: NAT Traversal
 
@@ -192,6 +193,13 @@ Refer to the above for a step-by-step description of the lifecycle of a connecti
 peers from a shared code, then TLS 1.3 with pinned certificate fingerprints
 secures the direct QUIC data path. The relay is assumed to be untrusted: it cannot derive
 session keys, decrypt traffic, or impersonate a peer.
+
+> **December 2026 notice:** NSA, NIST, Anthropic and OpenAI have warned of newly
+> found weaknesses in widely used public-key algorithms. 256-bit elliptic curves
+> such as P-256 are suspected but not confirmed. In response, protocol 0.3 moves
+> SPAKE2 and the certificates to P-384, and data encryption relies on ML-KEM,
+> which is stated to be unaffected. Peers on protocol 0.2 cannot pair with 0.3.
+> Generated codes remain the safest choice. Details: [SECURITY.md → Post-Quantum and Elliptic-Curve Status](./SECURITY.md#post-quantum-and-elliptic-curve-status).
 
 Refer to the above for a detailed breakdown where we cover the threat model, protocol security analysis,
 design tradeoffs, and limitations.

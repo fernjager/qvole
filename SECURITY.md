@@ -22,10 +22,10 @@ removing the attack surface entirely.
 | Layer | Mechanism | Protects Against | Limitation |
 |---|---|---|---|
 | **Code** | Random 52-bit `"NNNN-word-word-word"` | Online guessing, pre-shared secret distribution | 52 bits; relay rate-limiting needed |
-| **SPAKE2 PAKE** | Password-Authenticated Key Exchange over P-256, dual generators M+N | MITM without the code; offline dictionary attacks on relay traffic | No forward secrecy for SPAKE2 keys themselves |
+| **SPAKE2 PAKE** | Password-Authenticated Key Exchange over P-384, dual generators M+N | MITM without the code; offline dictionary attacks on relay traffic | No forward secrecy for SPAKE2 keys themselves |
 | **Confirm HMAC** | `HMAC-SHA256(confirmKey, sortedPoints ∥ Ngen ∥ senderFingerprint ∥ receiverFingerprint ∥ nonce ∥ context)` | Impersonation or fingerprint substitution by a peer/relay who only observed the blinded exchange | Bound to SPAKE2 session and both TLS pins, not reused |
 | **Address encryption** | `AES-256-GCM(encKey, aad=sortedPoints, addr)` | Relay learning peer UDP addresses | Address padding is fixed-length, not variable |
-| **QUIC/TLS 1.3** | Ephemeral self-signed ECDSA P-256 certs + pinned SHA-256 fingerprints | MITM on the direct UDP path; eavesdropping on data | Certificates are self-signed; no CA binding |
+| **QUIC/TLS 1.3** | Hybrid post-quantum key exchange (X25519MLKEM768, required) + ephemeral self-signed ECDSA P-384 certs + pinned SHA-256 fingerprints | MITM on the direct UDP path; eavesdropping on data, including record-now-decrypt-later by a future quantum adversary | Certificates are self-signed; no CA binding; signatures are classical |
 | **Fingerprint binding** | Fingerprint exchanged inside SPAKE2 payload | Downgrade / cert swap attacks | Requires SPAKE2 integrity for binding |
 
 ```
@@ -34,7 +34,7 @@ removing the attack surface entirely.
                        └────────────┬─────────────┘
                                     │
                        ┌────────────▼─────────────┐
-                       │    SPAKE2 PAKE (P-256)   │  mutual auth + key derivation
+                       │    SPAKE2 PAKE (P-384)   │  mutual auth + key derivation
                        │   → confirmKey + encKey  │
                        └────────────┬─────────────┘
                                     │
@@ -92,8 +92,8 @@ purpose could be reused in another context:
 | Component | Entropy | Source |
 |-----------|---------|--------|
 | Generated code | ~52 bits | 10,000 × 7762³ |
-| Ephemeral scalar r | 256 bits | `crypto/rand` |
-| ECDSA P-256 key | 256 bits | `crypto/rand` |
+| Ephemeral scalars rM, rN | ~384 bits each (64 random bytes mod N) | `crypto/rand` |
+| ECDSA P-384 key | 384 bits | `crypto/rand` |
 | Confirm nonce | 128 bits | `crypto/rand` |
 | GCM nonce (address) | 96 bits | `crypto/rand` |
 | HKDF output | 512 bits (64 bytes) | HKDF-SHA256 |
@@ -111,7 +111,11 @@ purpose could be reused in another context:
 - May record all relay and P2P traffic indefinitely
 - Does NOT know the shared code (brute-force only)
 - Does NOT have access to the peer's private key memory
-- Does NOT have a cryptographic break of P-256, SHA-256, AES-256-GCM, HKDF, HMAC, or TLS 1.3
+- Does NOT have a cryptographic break of P-384, ML-KEM-768, SHA-256, AES-256-GCM, HKDF,
+  HMAC, or TLS 1.3 (qvole moved from P-256 to P-384 after the December 2026
+  reports; see
+  [Post-Quantum and Elliptic-Curve Status](#post-quantum-and-elliptic-curve-status)
+  for what happens if it fails)
 
 ### Attacker Tiers
 
@@ -318,17 +322,17 @@ independent ephemeral scalars (`rM`, `rN`), one per blinded point, so
 subtracting the two captured points yields `(rM−rN)·G + pw·(M−N)`, which
 contains the unknown difference of two ephemeral scalars. No offline
 verification oracle exists. The attacker would need to solve the Computational
-Diffie-Hellman problem to verify a guess. This property holds even though P-256
+Diffie-Hellman problem to verify a guess. This property holds even though P-384
 is a standard curve (not a symmetric-primitive-based PAKE like OPAQUE).
 
 
 #### Small-Subgroup Attack
 
-If the peer's blinded point is not on P-256, computing the shared secret may leak
+If the peer's blinded point is not on P-384, computing the shared secret may leak
 information about `passwordScalar` or the private blinding scalar.
 
 **Mitigation:** The received point is validated with `IsOnCurve()` before any
-computation (`spake2/spake2.go`). P-256 is a prime-order curve with no cofactor;
+computation (`spake2/spake2.go`). P-384 is a prime-order curve with no cofactor;
 successful on-curve validation guarantees the point is in the correct subgroup.
 
 #### Reflection Attack
@@ -505,9 +509,10 @@ sender's fingerprint and is intentionally incompatible (ALPN 0.2).
 
 #### TLS 1.3 Forward Secrecy (Data Traffic)
 
-TLS 1.3 uses ephemeral (EC)DHE key exchange. The TLS session keys are derived
-from ephemeral key material exchanged during the handshake, not from the
-certificate keys. This has an important consequence for post-compromise analysis:
+TLS 1.3 uses an ephemeral key exchange; qvole requires the hybrid
+X25519MLKEM768 group (see [Post-Quantum Key Exchange](#post-quantum-key-exchange)).
+The TLS session keys are derived from ephemeral key material exchanged during
+the handshake, not from the certificate keys. This has an important consequence for post-compromise analysis:
 
 - **If the code is compromised after a session:** An attacker who recorded relay
   traffic can re-derive the SPAKE2 session keys and decrypt the confirm payload.
@@ -518,6 +523,28 @@ certificate keys. This has an important consequence for post-compromise analysis
   MITM on future sessions by completing SPAKE2, generating their own certificate,
   and presenting their own fingerprint, though this requires both relay access
   (to intercept SPAKE2) and P2P access (to intercept TLS).
+
+#### Post-Quantum Key Exchange
+
+Both TLS configs set `CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}`
+and nothing else. The TLS shared secret combines X25519 and ML-KEM-768 (FIPS 203), so it stays secret
+unless **both** are broken. Data traffic recorded today therefore cannot be
+decrypted later by a quantum computer that breaks X25519. It is also safe if
+the suspected classical weakness in 256-bit curves reported in December 2026
+turns out to cover X25519.
+
+There is no classical fallback. qvole only talks to qvole, so a peer that
+cannot do X25519MLKEM768 fails the handshake instead of silently downgrading
+to X25519. The explicit preference also overrides `GODEBUG=tlsmlkem=0`, which
+would otherwise remove the group from Go's defaults. Regression tests in
+`internal/engine/transport_test.go` check that the hybrid group is negotiated
+and that classical-only peers are rejected in both roles.
+
+The hybrid key share makes the ClientHello span two QUIC Initial packets
+(~1.2 KB of extra key material); quic-go handles this transparently.
+
+What remains classical, and why that is acceptable for now, is covered under
+[Post-Quantum and Elliptic-Curve Status](#post-quantum-and-elliptic-curve-status).
 
 #### Downgrade Attack
 
@@ -540,7 +567,7 @@ exchange; the attacker would also need the code.
 
 #### Cross-Protocol Connection Prevention
 
-The QUIC listener uses ALPN `"qvole-v" + ProtocolVersion` (currently `"qvole-v0.2"`).
+The QUIC listener uses ALPN `"qvole-v" + ProtocolVersion` (currently `"qvole-v0.3"`).
 A `quic-go` client or server with a mismatched ALPN is rejected before the TLS
 handshake begins. This prevents accidental or malicious cross-protocol QUIC
 connections.
@@ -664,7 +691,7 @@ If the point validation (`IsOnCurve`) had data-dependent timing, it could leak
 bits of the received point.
 
 **Mitigation:** The Go `crypto/elliptic` implementation's `IsOnCurve` uses
-constant-time arithmetic for P-256 (as of Go 1.24). The `ScalarMult` used
+constant-time arithmetic for P-384 (backed by `crypto/internal/nistec`). The `ScalarMult` used
 against custom generators M and N in SPAKE2 (`generatorScalar`, `ComputeShared`)
 is not fully constant-time; however, these operations use ephemeral single-use
 scalars, limiting the risk to local cache-timing attacks.
@@ -729,23 +756,29 @@ uses only operations available in Go's `crypto/elliptic`. The lack of forward
 secrecy at the PAKE level is mitigated by TLS 1.3 for data traffic (see
 Limitations section).
 
-### P-256 vs X25519 / Ed25519
+### P-384 vs P-256 / X25519 / Ed25519
 
-`qvole` uses NIST P-256 everywhere: SPAKE2, ECDSA certificates, and TLS 1.3 key
-exchange.
+`qvole` uses NIST P-384 for SPAKE2 and the ECDSA certificates (protocol 0.3;
+0.2 used P-256). The TLS 1.3 key exchange is the X25519MLKEM768 hybrid.
 
-| Property | NIST P-256 | X25519 |
-|---|---|---|
-| SPAKE2 point operations (`Add`, `ScalarMult` with custom generator) | Available in `crypto/elliptic` | Not available in stdlib (only `crypto/ecdh` ECDH) |
-| Constant-time in Go stdlib | Yes (as of Go 1.18+) | Yes (via `x/crypto`) |
-| No cofactor (prime order) | Yes | No (cofactor 8 requires clamping) |
-| CA/Browser TLS support | Required | Optional (TLS 1.3) |
+> **December 2026:** P-256 and Curve25519 are both suspected to be weaker than
+> believed, while NSA guidance still lists P-384 and P-521 as acceptable. That
+> drove the move to P-384; see
+> [Post-Quantum and Elliptic-Curve Status](#post-quantum-and-elliptic-curve-status).
+
+| Property | NIST P-384 | NIST P-256 | X25519 |
+|---|---|---|---|
+| SPAKE2 point operations (`Add`, `ScalarMult` with custom generator) | Available in `crypto/elliptic` | Available in `crypto/elliptic` | Not available in stdlib (only `crypto/ecdh` ECDH) |
+| Constant-time in Go stdlib | Yes (`nistec`) | Yes (`nistec`) | Yes |
+| No cofactor (prime order) | Yes | Yes | No (cofactor 8 requires clamping) |
+| Named in the December 2026 NSA exclusion list | No | Yes (by inference) | Yes (by inference) |
+| Payload cost | 97-byte points | 65-byte points | 32-byte keys |
 
 **Rationale:** SPAKE2 requires `curve.Add` (point addition), `curve.ScalarMult`
 (arbitrary scalar × point), and `curve.IsOnCurve` (point validation). Go's
 `crypto/ecdh` deliberately exposes only `PrivateKey.ECDH(PublicKey)` and forbids
 raw point arithmetic. The `crypto/elliptic` package is the only path in the
-standard library to these operations. P-256's prime order eliminates cofactor
+standard library to these operations. P-384's prime order eliminates cofactor
 concerns; validated points are always in the correct subgroup without clamping.
 
 ### `crypto/elliptic` (Deprecated) vs `filippo.io/nistec`
@@ -754,7 +787,7 @@ The `crypto/elliptic` package is deprecated since Go 1.24. SPAKE2 requires
 `curve.Add`, `curve.ScalarMult`, `curve.IsOnCurve`, operations `crypto/ecdh`
 does not expose.
 
-`elliptic.P256()` internally wraps the same constant-time NIST-P256 assembly
+`elliptic.P384()` internally wraps the same constant-time `nistec` P-384
 backend used by `crypto/ecdh`, so the implementation benefits from optimized,
 constant-time scalar multiplication. The remaining `big.Int` surface is a known
 limitation.
@@ -765,7 +798,7 @@ contemplated future change but adds an external dependency.
 
 ### Self-Signed Certificates vs PKI
 
-`qvole` generates ephemeral self-signed ECDSA P-256 certificates per connection
+`qvole` generates ephemeral self-signed ECDSA P-384 certificates per connection
 and pins SHA-256 fingerprints (exchanged inside the SPAKE2 payload). No CA
 hierarchy exists.
 
@@ -851,7 +884,7 @@ Why not use the Noise Protocol Framework (e.g. `Noise_IK` or `Noise_NK`)?
 ### Lexicographic Role Determination
 
 Both peers independently compute `isServer = bytes.Compare(myPointM, peerPointM) > 0`.
-The 65-byte uncompressed P-256 M-blinded points are compared lexicographically,
+The 97-byte uncompressed P-384 M-blinded points are compared lexicographically,
 guaranteeing opposite results for non-equal points. This avoids an extra
 coin-toss message or reliance on the relay to assign roles.
 
@@ -928,18 +961,106 @@ but `quic-go` does not currently expose an API to trigger rekeying. Long-running
 sessions (hours/days) use the same TLS traffic keys. A future `quic-go` version
 may add `Conn.KeyUpdate()` support.
 
-### No Post-Quantum Resistance
+### Post-Quantum and Elliptic-Curve Status
 
-All cryptographic primitives (P-256, ECDSA, SHA-256, AES-256-GCM, HKDF, HMAC)
-are vulnerable to a large-scale quantum computer via Shor's algorithm (P-256,
-ECDSA) or Grover's algorithm (SHA-256, AES-256 reducing 256-bit to 128-bit
-effective security).
+*Last reviewed 8 December 2026.*
 
-**Migitation path (future):** A post-quantum variant would require:
-- A post-quantum PAKE (e.g., OPAQUE with Kyber, or a lattice-based PAKE)
-- Post-quantum TLS 1.3 cipher suites (hybrid ECDH + Kyber)
-- This is not implemented and would break compatibility with the current relay
-  and peer protocol.
+#### December 2026: suspected weakness in 256-bit elliptic curves
+
+On 2–5 December 2026 several organizations published related warnings:
+
+- **Anthropic and OpenAI (joint statement, 5 Dec):** while testing unreleased
+  models, both found weaknesses that "are in the underlying mathematics and have
+  always existed". The weaknesses "do not affect NIST's post-quantum standards"
+  and "aren't an immediate threat to the public". The affected algorithms are
+  **not named**.
+- **NSA advisory (2 Dec):** urges an immediate transition to PQC. As quoted by
+  Filippo Valsorda, its inventory guidance flags "elliptic curves other than
+  P-384 or P-521 for ECDH or ECDSA, EdDSA" and points to RFC 10024 for hybrid
+  key exchange. CISA says the advances "do not present an immediate and
+  widespread threat".
+- **NIST (3 Dec):** "remains confident in the security of our post-quantum
+  cryptography standards", asks organizations to "aggressively accelerate"
+  the PQC transition, and will publish a more aggressive RSA/ECC deprecation
+  timeline.
+- **Industry:** Chrome and Edge plan to stop trusting CAs with ECDSA P-256 keys
+  from 15 March 2027 (reported; Google has not said whether this is related).
+  Let's Encrypt recommends 384-bit ECDSA or RSA-3072 by default and targets
+  ML-DSA Merkle Tree Certificates for early 2027.
+
+**What is confirmed and what is not.** No official source names an affected
+curve, says whether the attack is classical or quantum, or says how practical
+it is. Two pieces point at 256-bit curves: Valsorda reads the NSA exclusion list
+as meaning P-256 and Curve25519 (X25519/Ed25519) are "likely broken or
+significantly weaker than we thought" and probably vulnerable to a *classical*
+attack, and Bruce Schneier reported, second-hand, that "ECC P-256 was broken".
+Both are inferences or unverified reports. qvole treated them as plausible,
+because protocol 0.2 used P-256 for both SPAKE2 and the TLS certificates.
+
+#### What qvole changed in response (protocol 0.3)
+
+| Component | Protocol 0.2 | Protocol 0.3 |
+|---|---|---|
+| SPAKE2 PAKE | P-256 | **P-384** (SHA-384 hash-to-curve, PBKDF2-HMAC-SHA512 password scalar) |
+| TLS certificates | ECDSA P-256 | **ECDSA P-384** (`ecdsa_secp384r1_sha384`) |
+| TLS key exchange | X25519MLKEM768 by default, classical fallback possible | **X25519MLKEM768 required**, no fallback |
+
+Protocol 0.3 is wire-incompatible with 0.2 (ALPN `qvole-v0.3`). Both peers
+must upgrade.
+
+#### Exposure by component
+
+If the suspected weakness is limited to 256-bit curves, protocol 0.3 no longer
+uses an affected curve anywhere it matters. The table also covers the worse
+case where P-384 discrete logs become computable, whether classically or by
+a quantum computer.
+
+| Component | Algorithm | If only P-256 / X25519 fall | If P-384 also falls |
+|---|---|---|---|
+| QUIC/TLS key exchange | X25519MLKEM768 (hybrid, required) | Confidential: ML-KEM-768 (FIPS 203, stated unaffected) carries it | Same |
+| QUIC/TLS authentication | Ephemeral ECDSA P-384 certs, pinned by SHA-256 | Unaffected | **At risk only during the session.** Real-time key recovery from a certificate would allow forging `CertificateVerify` and, with relay or path control, a MITM. Keys are per-connection, so a later break gains nothing. |
+| SPAKE2 PAKE | P-384 | Unaffected | **Degrades to code entropy × PBKDF2 cost** (below) |
+| Symmetric primitives | AES-GCM, SHA-2, HMAC, HKDF, PBKDF2 | Unaffected | Unaffected (Grover's algorithm at most halves the security level) |
+
+**SPAKE2 if its curve's discrete logs become computable.** M and N are fixed,
+so `dlog(M)` and `dlog(N)` need computing only once. After that, one discrete
+log per transcript turns guessing the code into an offline search, either from
+a recording or after one active session. Each guess still costs a full
+PBKDF2-HMAC-SHA512 derivation (600,000 iterations), so:
+
+- **Generated codes (~52 bits):** about 2^52 × 600,000 ≈ 2^71 HMAC operations.
+  That is out of reach within the 90-second exchange window, so a *live* MITM
+  stays impractical. Done offline against a recording, it recovers only the
+  encrypted peer address and the fingerprints, never the data, because SPAKE2
+  output does not feed the TLS traffic keys.
+- **User-chosen codes:** a low-entropy code could be found inside the window,
+  letting an attacker who also controls the relay and the direct path
+  complete SPAKE2 with both peers and substitute fingerprints. **Prefer
+  generated codes.**
+
+SPAKE2 is not "quantum-annoying" (unlike CPace, where every guess needs its own
+discrete log), so the same analysis applies to a quantum attacker.
+
+#### Remaining work
+
+1. **ML-DSA (FIPS 204) certificates** once Go `crypto/tls` supports ML-DSA
+   for TLS 1.3 authentication, to make authentication post-quantum.
+2. **A standardized hybrid post-quantum PAKE** (KEM-based CAKE/OCAKE, or the
+   CFRG hybrid PQ-PAKE drafts) once a vetted implementation exists.
+3. Optionally, `SecP384r1MLKEM1024` for key exchange (supported by Go). Not
+   needed for confidentiality, which already rests on ML-KEM.
+
+This section will be revised as affected algorithms are confirmed and NIST
+publishes its deprecation timeline.
+
+**References:**
+[Anthropic/OpenAI joint statement](https://www.anthropic.com/news/joint-statement-cryptography) ·
+[NIST statement](https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security) ·
+[NSA press release](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) ·
+[Valsorda, "What to Make of the NSA Advisory"](https://words.filippo.io/nsa-advisory/) ·
+[Schneier on Security](https://www.schneier.com/blog/archives/2026/12/nsa-urging-transition-to-post-quantum-cryptography.html) ·
+[Let's Encrypt algorithm plans](https://letsencrypt.org/2026/12/03/crypto-algorithms.html) ·
+[BleepingComputer coverage](https://www.bleepingcomputer.com/news/security/anthropic-openai-confirm-flaws-in-cryptography-securing-the-internet/)
 
 ### Traffic Analysis Vulnerability
 
@@ -1006,12 +1127,11 @@ chosen code. 52 bits is sufficient against online brute-force with relay rate
 limiting, but may be marginal against a well-resourced attacker with access
 to the relay's traffic logs.
 
-**PBKDF2 ceiling:** `PasswordToScalar` derives the scalar via PBKDF2-HMAC-SHA256
-(in `spake2/spake2.go`). The 256-bit hash output is reduced modulo the curve order.
-Even a 256-character random code is therefore capped at 256 bits of effective
-security, the same as a 32-byte random string. Beyond 32 bytes of
-cryptographic randomness, additional input length does not strengthen the
-derived scalar. The 256-character maximum accommodates passphrases, which
+**PBKDF2 ceiling:** `PasswordToScalar` derives the scalar via PBKDF2-HMAC-SHA512
+(in `spake2/spake2.go`). The 512-bit output is reduced modulo the ~384-bit
+curve order, so even a very long random code is capped at about 384 bits of
+effective security. Beyond that much cryptographic randomness, additional
+input length does not strengthen the derived scalar. The 256-character maximum accommodates passphrases, which
 need more characters to achieve the same entropy as random bytes.
 
 **Mitigating factor:** The code is only exposed on the wire for the duration
@@ -1023,14 +1143,16 @@ recordings after the handoff contain no code-bound ciphertext.
 ### PBKDF2 Iteration Count
 
 `PasswordToScalar` (`spake2/spake2.go`) maps the shared code
-to a curve scalar using PBKDF2-HMAC-SHA256 with **600,000 iterations** by
-default (tunable via `QVOLE_KDF_ITERATIONS`). Each guess costs 600,000
-HMAC-SHA256 computations (~1,200,000 SHA-256 operations).
+to a curve scalar using PBKDF2-HMAC-SHA512 with **600,000 iterations** by
+default (tunable via `QVOLE_KDF_ITERATIONS`), producing one 64-byte block.
+Each guess costs 600,000 HMAC-SHA512 computations (~1,200,000 SHA-512
+compressions). SHA-512's 64-bit arithmetic is relatively slower on GPUs than
+SHA-256, so the figures below (counted in hash operations) are conservative.
 
 #### Time to Break: Auto-Generated Codes (~52-bit)
 
 The effective work factor for auto-generated codes is
-2^52 × 600,000 ≈ 2^71.4 total SHA-256 operations (~71 bits of effort).
+2^52 × 600,000 ≈ 2^71.4 total HMAC-SHA512 operations (~71 bits of effort).
 
 Assuming ~10^6 PBKDF2-10k-iter guesses/s on a single RTX 4090, the rate at
 600,000 iterations drops to ~16,700 guesses/s:
@@ -1088,7 +1210,7 @@ use case.
 
 ### No Handshake Padding Beyond Confirm
 
-The spake2 message (162 bytes: two 65-byte blinded points M+N + 32-byte
+The spake2 message (226 bytes: two 97-byte blinded points M+N + 32-byte
 fingerprint) has a fixed size but is distinguishable from the confirm message
 (160 bytes). A relay can deduce protocol phase from message size.
 
@@ -1129,8 +1251,11 @@ a cosmetic limitation, not a security concern.
 | Hole punch spoofing on shared L2 network | Low-Medium | Denial of service (IP-only port matching, first-packet-wins race); no data compromise | TLS fingerprint pinning; reconnect with new code |
 | Forward listener binds to 0.0.0.0 unintentionally | Low | Local privilege escalation | 3-part `-L lport:raddr:rport` defaults the listen address to 127.0.0.1; 4-part `-L :lport:raddr:rport` (empty listen host) also defaults to 127.0.0.1; explicit `0.0.0.0` still binds all interfaces |
 | Peer requests access to internal services | Low (code-authenticated peer) | Exposure of non-allowlisted local services or listener ports | Per-request `-aL`/`-aF` allowlist; nothing accepted by default; `-a` (allow all) is explicit and not safe. Peer `-L` forward targets are resolved once and pinned to allowlisted IP literals (DNS-rebinding resistant). Note: empty-host entries like `:8081` match any host on that port, including internal and cloud-metadata endpoints |
-| Cryptographic break of P-256, SHA-256, or TLS 1.3 | Negligible | Full compromise | Standard model; common to all TLS-based systems |
-| Post-quantum adversary | Futuristic | Full compromise | No quantum-resistant primitives; code is not PQ-secure |
+| Classical break of 256-bit curves (P-256 / X25519, suspected Dec 2026, unconfirmed) | Unknown; under active review | None for protocol 0.3: SPAKE2 and certs are on P-384, data on the ML-KEM hybrid | P-384 SPAKE2 and certificates; hybrid TLS key exchange |
+| Break of P-384 discrete logs (classical or quantum) | Low / futuristic | Data stays confidential (ML-KEM hybrid). Live MITM is possible for user-chosen codes or with real-time cert key recovery. Metadata is exposed for recorded sessions | Hybrid TLS key exchange; ephemeral certs; PBKDF2-hardened generated codes |
+| Cryptographic break of SHA-256, AES-GCM, or ML-KEM | Negligible | Full compromise | Standard model; common to all TLS-based systems |
+| Post-quantum adversary, passive (record now, decrypt later) | Futuristic | Metadata only (peer addresses, fingerprints); no data decryption | Required hybrid X25519MLKEM768 TLS key exchange |
+| Post-quantum adversary, active during the session | Futuristic | Full compromise | None yet: SPAKE2 and ECDSA authentication are classical |
 
 ---
 
@@ -1141,22 +1266,23 @@ a cosmetic limitation, not a security concern.
 All cryptographic operations use Go's `crypto/*` standard library or
 `golang.org/x/crypto`:
 
-- SPAKE2: `crypto/elliptic` (P-256), `crypto/sha256`, `crypto/hmac`,
+- SPAKE2: `crypto/elliptic` (P-384), `crypto/sha256`, `crypto/sha512`, `crypto/hmac`,
   `crypto/subtle`, `crypto/aes`, `crypto/cipher`, `crypto/rand`
-- PBKDF2: `golang.org/x/crypto/pbkdf2` (600,000 iterations tunable via `QVOLE_KDF_ITERATIONS`)
-- QUIC/TLS: `crypto/tls`, `crypto/ecdsa`, `crypto/x509`
+- PBKDF2: `golang.org/x/crypto/pbkdf2` with HMAC-SHA512 (600,000 iterations tunable via `QVOLE_KDF_ITERATIONS`)
+- QUIC/TLS: `crypto/tls` (X25519MLKEM768 via Go's internal ML-KEM), `crypto/ecdsa`, `crypto/x509`
 - HKDF: `golang.org/x/crypto/hkdf`
 - GCM: standard AES-256-GCM via `crypto/aes` + `crypto/cipher`
 
 No custom cryptographic implementations beyond:
-- `HashToCurve` (hash-and-increment with SHA-256) in `spake2/spake2.go`
+- `HashToCurve` (hash-and-increment with SHA-384) in `spake2/spake2.go`, pinned by
+  golden vectors in `TestSPAKE2_GoldenVectors`
 - Code generation (`randInt` with rejection sampling) in `internal/util/code.go`
 
 ### Constant-Time Primitives
 
 - `subtle.ConstantTimeCompare` for confirm HMAC (`spake2/spake2.go`)
 - `subtle.ConstantTimeCompare` for certificate fingerprint (`internal/engine/transport.go`)
-- `elliptic.P256().IsOnCurve`, constant-time via internal assembly
+- `elliptic.P384().IsOnCurve`, constant-time via `nistec`
 
 ### Fuzz Tests
 

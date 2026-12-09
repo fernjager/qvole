@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
@@ -23,12 +24,22 @@ import (
 // We use crypto/elliptic instead of crypto/ecdh because SPAKE2 requires
 // low-level point operations (addition, subtraction, arbitrary scalar
 // multiplication) that crypto/ecdh's high-level API deliberately forbids.
-// The P-256 ScalarMult is not fully constant-time; the ephemeral scalars
+// The ScalarMult wrapper is not fully constant-time; the ephemeral scalars
 // used here are single-use per session so the risk is limited to local
 // cache-timing attacks.
 
-// Curve is the elliptic curve used for the SPAKE2 exchange (P-256).
-var Curve = elliptic.P256()
+// Curve is the elliptic curve used for the SPAKE2 exchange (P-384).
+//
+// Protocol 0.3 moved from P-256 to P-384 after the December 2026 warnings
+// about 256-bit elliptic curves (see SECURITY.md).
+var Curve = elliptic.P384()
+
+// scalarLen is the fixed big-endian length of a scalar or coordinate.
+var scalarLen = (Curve.Params().BitSize + 7) / 8
+
+// wideLen is the number of random or KDF bytes reduced modulo the group
+// order: 16 bytes beyond scalarLen keep the modular bias below 2^-128.
+const wideLen = 64
 
 // Mx, My are the hash-to-curve preimage of M, a fixed generator for the client side.
 var Mx, My *big.Int
@@ -43,8 +54,8 @@ var (
 const minKdfIterations = 100_000
 
 func init() {
-	Mx, My = HashToCurve(Curve, []byte("qvole-spake2-M-v1"))
-	Nx, Ny = HashToCurve(Curve, []byte("qvole-spake2-N-v1"))
+	Mx, My = HashToCurve(Curve, []byte("qvole-spake2-M-v2"))
+	Nx, Ny = HashToCurve(Curve, []byte("qvole-spake2-N-v2"))
 	if v := os.Getenv("QVOLE_KDF_ITERATIONS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= minKdfIterations {
 			kdfIterations = n
@@ -52,14 +63,15 @@ func init() {
 	}
 }
 
-// HashToCurve maps a byte seed to a point on curve using hash-and-increment.
+// HashToCurve maps a byte seed to a point on curve using hash-and-increment
+// with SHA-384, so candidates span the full P-384 field.
 func HashToCurve(curve elliptic.Curve, seed []byte) (x, y *big.Int) {
-	h := sha256.Sum256(seed)
+	h := sha512.Sum384(seed)
 	counter := uint64(0)
 	p := curve.Params().P
 
 	for {
-		hasher := sha256.New()
+		hasher := sha512.New384()
 		hasher.Write(h[:])
 		binary.Write(hasher, binary.BigEndian, counter)
 		candidate := hasher.Sum(nil)
@@ -80,8 +92,10 @@ func HashToCurve(curve elliptic.Curve, seed []byte) (x, y *big.Int) {
 	}
 }
 
-// ComputeWeierstrassY computes the y-coordinate for the Weierstrass curve P-256
-// given x, using y = sqrt(x³ - 3x + B). Returns nil if the point is not on the curve.
+// ComputeWeierstrassY computes the y-coordinate for a NIST Weierstrass curve
+// (a = -3, p ≡ 3 mod 4, which holds for P-384) given x, using
+// y = sqrt(x³ - 3x + B) = rhs^((p+1)/4). Returns nil if the point is not on
+// the curve.
 func ComputeWeierstrassY(curve elliptic.Curve, x *big.Int) *big.Int {
 	p := curve.Params().P
 
@@ -115,18 +129,19 @@ func ComputeWeierstrassY(curve elliptic.Curve, x *big.Int) *big.Int {
 }
 
 // PasswordToScalar maps a password string to a scalar in [1, N-1] via
-// PBKDF2-HMAC-SHA256 with domain separation and tunable iterations. Never
+// PBKDF2-HMAC-SHA512 (one 64-byte block, reduced mod N with negligible bias)
+// with domain separation and tunable iterations. Never
 // returns zero. If the initial derivation maps to zero, it retries with a
 // counter appended to the input (deterministic, both peers iterate identically).
 // The iteration count is configurable via QVOLE_KDF_ITERATIONS (default 600000).
 // Both peers must use the same iteration count.
 func PasswordToScalar(password string) *big.Int {
 	pwBytes := []byte("qvole-spake2-pw:" + password)
-	salt := []byte("qvole-spake2-pw:")
+	salt := []byte("qvole-spake2-p384-pw:")
 	for counter := uint64(0); ; counter++ {
 		var h []byte
 		if counter == 0 {
-			h = pbkdf2.Key(pwBytes, salt, kdfIterations, 32, sha256.New)
+			h = pbkdf2.Key(pwBytes, salt, kdfIterations, wideLen, sha512.New)
 		} else {
 			var b [8]byte
 			binary.BigEndian.PutUint64(b[:], counter)
@@ -137,7 +152,7 @@ func PasswordToScalar(password string) *big.Int {
 			in := make([]byte, 0, len(pwBytes)+len(b))
 			in = append(in, pwBytes...)
 			in = append(in, b[:]...)
-			h = pbkdf2.Key(in, salt, kdfIterations, 32, sha256.New)
+			h = pbkdf2.Key(in, salt, kdfIterations, wideLen, sha512.New)
 			ZeroBytes(in)
 		}
 		s := new(big.Int).SetBytes(h)
@@ -151,24 +166,36 @@ func PasswordToScalar(password string) *big.Int {
 }
 
 func generatorScalar(gx, gy *big.Int, scalar *big.Int) (x, y *big.Int) {
-	sb := scalarBytes32(scalar)
+	sb := scalarBytes(scalar)
 	x, y = Curve.ScalarMult(gx, gy, sb)
 	ZeroBytes(sb)
 	return
 }
 
-// scalarBytes32 returns a fixed-length 32-byte big-endian representation of s,
-// left-padded with zeros. Variable-length big.Int.Bytes() would leak the
+// scalarBytes returns a fixed-length scalarLen-byte big-endian representation
+// of s, left-padded with zeros. Variable-length big.Int.Bytes() would leak the
 // position of the highest non-zero byte through ScalarMult's iteration count;
 // using a fixed length closes that timing side channel on secret scalars.
-func scalarBytes32(s *big.Int) []byte {
+func scalarBytes(s *big.Int) []byte {
 	b := s.Bytes()
-	if len(b) >= 32 {
+	if len(b) >= scalarLen {
 		return b
 	}
-	pad := make([]byte, 32)
-	copy(pad[32-len(b):], b)
+	pad := make([]byte, scalarLen)
+	copy(pad[scalarLen-len(b):], b)
 	return pad
+}
+
+// randomScalar returns a uniformly random scalar mod N (wideLen random bytes
+// reduced, bias below 2^-128).
+func randomScalar() (*big.Int, error) {
+	buf := make([]byte, wideLen)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	s := new(big.Int).SetBytes(buf)
+	ZeroBytes(buf)
+	return s.Mod(s, Curve.Params().N), nil
 }
 
 // State holds ephemeral key material for one side of a SPAKE2 PAKE exchange.
@@ -196,20 +223,23 @@ func NewState(password string) (*State, error) {
 	curve := Curve
 	pwScalar := PasswordToScalar(password)
 
-	privM := make([]byte, 32)
-	if _, err := rand.Read(privM); err != nil {
+	scalarM, err := randomScalar()
+	if err != nil {
 		return nil, fmt.Errorf("spake2 randM: %w", err)
 	}
-	privN := make([]byte, 32)
-	if _, err := rand.Read(privN); err != nil {
-		ZeroBytes(privM)
+	scalarN, err := randomScalar()
+	if err != nil {
 		return nil, fmt.Errorf("spake2 randN: %w", err)
 	}
-	scalarM := new(big.Int).SetBytes(privM)
-	scalarM.Mod(scalarM, curve.Params().N)
-	scalarN := new(big.Int).SetBytes(privN)
-	scalarN.Mod(scalarN, curve.Params().N)
+	return newStateFromScalars(curve, pwScalar, scalarM, scalarN), nil
+}
 
+// newStateFromScalars builds the blinded points from reduced ephemeral
+// scalars. Split out so tests can pin golden vectors shared with other
+// implementations.
+func newStateFromScalars(curve elliptic.Curve, pwScalar, scalarM, scalarN *big.Int) *State {
+	privM := scalarBytes(scalarM)
+	privN := scalarBytes(scalarN)
 	pubMX, pubMY := curve.ScalarBaseMult(privM)
 	pubNX, pubNY := curve.ScalarBaseMult(privN)
 	ZeroBytes(privM)
@@ -230,7 +260,7 @@ func NewState(password string) (*State, error) {
 		blindedYM: blindedYM,
 		blindedXN: blindedXN,
 		blindedYN: blindedYN,
-	}, nil
+	}
 }
 
 // BlindedBytesM returns the marshalled M-based blinded public point.
@@ -283,7 +313,8 @@ func (s *State) Destroy() {
 
 // ComputeShared completes the SPAKE2 exchange using the correct generator.
 // peerUsedM indicates whether the peer blinded with generator M (true) or N (false).
-// Returns a 32-byte padded shared secret from the x-coordinate.
+// Returns a scalarLen-byte (48 for P-384) padded shared secret from the
+// x-coordinate.
 func (s *State) ComputeShared(peerBlindedBytes []byte, peerUsedM bool) ([]byte, error) {
 	peerBlindedX, peerBlindedY := elliptic.Unmarshal(s.curve, peerBlindedBytes)
 	if peerBlindedX == nil {
@@ -296,10 +327,10 @@ func (s *State) ComputeShared(peerBlindedBytes []byte, peerUsedM bool) ([]byte, 
 	var pwx, pwy *big.Int
 	var pwSB []byte
 	if peerUsedM {
-		pwSB = scalarBytes32(s.pwScalar)
+		pwSB = scalarBytes(s.pwScalar)
 		pwx, pwy = s.curve.ScalarMult(Mx, My, pwSB)
 	} else {
-		pwSB = scalarBytes32(s.pwScalar)
+		pwSB = scalarBytes(s.pwScalar)
 		pwx, pwy = s.curve.ScalarMult(Nx, Ny, pwSB)
 	}
 	ZeroBytes(pwSB)
@@ -316,7 +347,7 @@ func (s *State) ComputeShared(peerBlindedBytes []byte, peerUsedM bool) ([]byte, 
 	if !peerUsedM {
 		myScalar = s.scalarM
 	}
-	mySB := scalarBytes32(myScalar)
+	mySB := scalarBytes(myScalar)
 	sharedX, _ := s.curve.ScalarMult(unblindedX, unblindedY, mySB)
 	ZeroBytes(mySB)
 	if sharedX.Sign() == 0 {
@@ -324,9 +355,9 @@ func (s *State) ComputeShared(peerBlindedBytes []byte, peerUsedM bool) ([]byte, 
 	}
 
 	shared := sharedX.Bytes()
-	if len(shared) < 32 {
-		pad := make([]byte, 32)
-		copy(pad[32-len(shared):], shared)
+	if len(shared) < scalarLen {
+		pad := make([]byte, scalarLen)
+		copy(pad[scalarLen-len(shared):], shared)
 		shared = pad
 	}
 	return shared, nil

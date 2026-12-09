@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-09
+
+Protocol 0.3 (ALPN `qvole-v0.3`). Not compatible with 0.2: mismatched peers
+time out during the exchange.
+
+### Security
+- Move SPAKE2 and TLS certificates from P-256 to P-384, following the December
+  2026 warnings about 256-bit elliptic curves.
+- Require the hybrid post-quantum TLS key exchange `X25519MLKEM768`, with no
+  classical fallback.
+
 ## [0.2.8] - 2026-11-27
 
 ### Changed

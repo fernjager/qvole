@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// randomSpakePayload returns a well-formed SPAKE2 payload (two valid P-256
+// randomSpakePayload returns a well-formed SPAKE2 payload (two valid P-384
 // points plus a random fingerprint) that does not correspond to the code. It
 // stands in for an attacker's guess without paying for PBKDF2.
 func randomSpakePayload(t *testing.T) []byte {
@@ -23,8 +23,8 @@ func randomSpakePayload(t *testing.T) []byte {
 		if _, err := rand.Read(k); err != nil {
 			t.Fatal(err)
 		}
-		x, y := elliptic.P256().ScalarBaseMult(k)
-		payload = append(payload, elliptic.Marshal(elliptic.P256(), x, y)...)
+		x, y := elliptic.P384().ScalarBaseMult(k)
+		payload = append(payload, elliptic.Marshal(elliptic.P384(), x, y)...)
 	}
 	fp := make([]byte, fingerprintSize)
 	if _, err := rand.Read(fp); err != nil {

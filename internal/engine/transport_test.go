@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/tls"
 	"net"
 	"os"
@@ -388,4 +390,97 @@ func TestCloseOnCancel(t *testing.T) {
 	}
 
 	clientConn.CloseWithError(0, "test")
+}
+
+// pqHandshake runs a loopback QUIC handshake between the given server and
+// client TLS configs and returns the client's negotiated TLS state.
+func pqHandshake(t *testing.T, serverTLS, clientTLS *tls.Config) (tls.ConnectionState, error) {
+	t.Helper()
+	ln, err := quic.ListenAddr("127.0.0.1:0", serverTLS, nil)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		if c, err := ln.Accept(ctx); err == nil {
+			<-c.Context().Done()
+		}
+	}()
+	conn, err := quic.DialAddr(ctx, ln.Addr().String(), clientTLS, nil)
+	if err != nil {
+		return tls.ConnectionState{}, err
+	}
+	defer conn.CloseWithError(0, "")
+	return conn.ConnectionState().TLS, nil
+}
+
+func TestTLSConfig_NegotiatesPostQuantumHybrid(t *testing.T) {
+	sc, err := util.GenerateSelfSignedCert("server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := util.GenerateSelfSignedCert("client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := pqHandshake(t,
+		ServerTLSConfig(sc, util.CertFingerprint(cc)),
+		ClientTLSConfig(cc, util.CertFingerprint(sc)))
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	if st.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("negotiated key exchange %v, want X25519MLKEM768", st.CurveID)
+	}
+}
+
+func TestTLSConfig_RejectsClassicalOnlyPeer(t *testing.T) {
+	sc, err := util.GenerateSelfSignedCert("server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := util.GenerateSelfSignedCert("client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Classical-only client against a qvole server.
+	classicalClient := ClientTLSConfig(cc, util.CertFingerprint(sc))
+	classicalClient.CurvePreferences = []tls.CurveID{tls.X25519}
+	if st, err := pqHandshake(t, ServerTLSConfig(sc, util.CertFingerprint(cc)), classicalClient); err == nil {
+		t.Fatalf("server accepted classical-only client (curve %v)", st.CurveID)
+	}
+
+	// Classical-only server against a qvole client.
+	classicalServer := ServerTLSConfig(sc, util.CertFingerprint(cc))
+	classicalServer.CurvePreferences = []tls.CurveID{tls.X25519}
+	if st, err := pqHandshake(t, classicalServer, ClientTLSConfig(cc, util.CertFingerprint(sc))); err == nil {
+		t.Fatalf("client accepted classical-only server (curve %v)", st.CurveID)
+	}
+}
+
+func TestTLSConfig_SignsWithECDSAP384(t *testing.T) {
+	sc, err := util.GenerateSelfSignedCert("server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := util.GenerateSelfSignedCert("client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := pqHandshake(t,
+		ServerTLSConfig(sc, util.CertFingerprint(cc)),
+		ClientTLSConfig(cc, util.CertFingerprint(sc)))
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	if len(st.PeerCertificates) == 0 {
+		t.Fatal("no peer certificate")
+	}
+	pub, ok := st.PeerCertificates[0].PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P384() {
+		t.Fatalf("peer certificate key is %T, want ECDSA P-384", st.PeerCertificates[0].PublicKey)
+	}
 }

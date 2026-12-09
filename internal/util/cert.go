@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-// GenerateSelfSignedCert creates a self-signed ECDSA P-256 certificate valid for
+// GenerateSelfSignedCert creates a self-signed ECDSA P-384 certificate valid for
 // 1 year with server and client auth key usage.
 func GenerateSelfSignedCert(commonName string) (tls.Certificate, error) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("generate key: %w", err)
 	}
