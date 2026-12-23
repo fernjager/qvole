@@ -172,3 +172,18 @@ func TestTunnelAllow_Resolve_Alias(t *testing.T) {
 		t.Errorf("alias allowed IPs = %v, want to include 127.0.0.1", ips)
 	}
 }
+
+// TestForwardIPs_UnresolvedStaysClosed checks that an allowlist whose entries
+// all failed to resolve at startup is not resolved again on the dial path.
+func TestForwardIPs_UnresolvedStaysClosed(t *testing.T) {
+	a := TunnelAllow{Forward: []string{"unresolvable.invalid:80"}}
+	a.Resolve()
+	if len(a.forwardRules) != 0 {
+		t.Skip("resolver answers for .invalid names")
+	}
+	// Stand in for the same name starting to resolve later.
+	a.Forward = []string{"127.0.0.1:80"}
+	if ips, _, ok := a.ForwardIPs(context.Background(), "127.0.0.1:80"); ok {
+		t.Fatalf("ForwardIPs allowed %v after startup resolution failed", ips)
+	}
+}

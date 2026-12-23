@@ -96,15 +96,15 @@ func TestNameplate_FiveDigitPrefix(t *testing.T) {
 
 func TestNameplate_NoDash(t *testing.T) {
 	np := Nameplate("hello")
-	if np != "870dcb1f" {
-		t.Fatalf("expected 870dcb1f, got %q", np)
+	if np != "8aed2ca6" {
+		t.Fatalf("expected 8aed2ca6, got %q", np)
 	}
 }
 
 func TestNameplate_Empty(t *testing.T) {
 	np := Nameplate("")
-	if np != "72786c0e" {
-		t.Fatalf("expected 72786c0e, got %q", np)
+	if np != "fd2b8d8a" {
+		t.Fatalf("expected fd2b8d8a, got %q", np)
 	}
 }
 

@@ -3,6 +3,7 @@ package relay
 import (
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,5 +153,94 @@ func TestPerPrefixClientCap(t *testing.T) {
 	entry.mu.Unlock()
 	if n != 2 {
 		t.Fatalf("room has %d clients, want 2 (per-prefix cap)", n)
+	}
+}
+
+// TestPerPrefixClientCap_CookieAdmission checks that the per-prefix cap also
+// holds when challenges are collected first and completed afterwards.
+func TestPerPrefixClientCap_CookieAdmission(t *testing.T) {
+	relayConn, clientConn, clientAddr := setupRelayConns(t)
+	room := uniqueRoom("prefix-cap-admission")
+
+	savedRate := maxRegRate
+	maxRegRate = 1000
+	defer func() { maxRegRate = savedRate }()
+
+	registerClient(t, relayConn, clientConn, clientAddr, room)
+
+	type pendingClient struct {
+		addr   *net.UDPAddr
+		cookie string
+	}
+	var waiting []pendingClient
+	for i := 0; i < maxClientsPerPrefixPerRoom+4; i++ {
+		c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer c.Close()
+		addr := c.LocalAddr().(*net.UDPAddr)
+		HandlePacket(relayConn, []byte("REG "+room+"\n"), addr)
+		line := readUDPLine(t, c, 500*time.Millisecond)
+		waiting = append(waiting, pendingClient{addr, strings.TrimPrefix(line, "REGD "+room+" ")})
+	}
+	for _, w := range waiting {
+		HandlePacket(relayConn, []byte("REG "+room+" "+w.cookie+"\n"), w.addr)
+	}
+
+	sh := shardFor(room)
+	sh.mu.RLock()
+	entry := sh.rooms[room]
+	sh.mu.RUnlock()
+	entry.mu.Lock()
+	n := len(entry.udpClients)
+	entry.mu.Unlock()
+	if n != maxClientsPerPrefixPerRoom {
+		t.Fatalf("room has %d clients from one prefix, want %d", n, maxClientsPerPrefixPerRoom)
+	}
+}
+
+// TestReRegWithUsedCookieRefreshes checks that an admitted client's periodic
+// REG, which still carries the cookie it was admitted with, extends its
+// registration, and that a client that has already expired is challenged again.
+func TestReRegWithUsedCookieRefreshes(t *testing.T) {
+	relayConn, clientConn, clientAddr := setupRelayConns(t)
+	room := uniqueRoom("rereg-cookie")
+
+	HandlePacket(relayConn, []byte("REG "+room+"\n"), clientAddr)
+	cookie := strings.TrimPrefix(readUDPLine(t, clientConn, 500*time.Millisecond), "REGD "+room+" ")
+	reReg := []byte("REG " + room + " " + cookie + "\n")
+	HandlePacket(relayConn, reReg, clientAddr)
+	if line := readUDPLine(t, clientConn, 500*time.Millisecond); !strings.HasPrefix(line, "REGD "+room+" OK ") {
+		t.Fatalf("admission reply = %q", line)
+	}
+
+	sh := shardFor(room)
+	sh.mu.RLock()
+	entry := sh.rooms[room]
+	sh.mu.RUnlock()
+	setLastSeen := func(age time.Duration) {
+		entry.mu.Lock()
+		entry.udpClients[clientAddr.String()].lastSeen = time.Now().Add(-age)
+		entry.mu.Unlock()
+	}
+
+	setLastSeen(regTTL / 2)
+	HandlePacket(relayConn, reReg, clientAddr)
+	if line := readUDPLine(t, clientConn, 500*time.Millisecond); !strings.HasPrefix(line, "REGD "+room+" OK ") {
+		t.Fatalf("refresh reply = %q", line)
+	}
+	entry.mu.Lock()
+	age := time.Since(entry.udpClients[clientAddr.String()].lastSeen)
+	entry.mu.Unlock()
+	if age > regTTL/4 {
+		t.Fatalf("lastSeen not refreshed: age %v", age)
+	}
+
+	setLastSeen(2 * regTTL)
+	HandlePacket(relayConn, reReg, clientAddr)
+	line := readUDPLine(t, clientConn, 500*time.Millisecond)
+	if strings.HasPrefix(line, "REGD "+room+" OK ") || !strings.HasPrefix(line, "REGD "+room+" ") {
+		t.Fatalf("expired client got %q, want a new challenge", line)
 	}
 }

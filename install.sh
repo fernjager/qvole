@@ -66,11 +66,9 @@ trap 'rm -rf "$TMPDIR"' EXIT
 curl -fsSLo "${TMPDIR}/${ARTIFACT}" "$URL"
 
 # Verify the download against the release's SHA256SUMS before installing. The
-# checksums file is produced by the same CI run that builds the binaries. When
-# the file is present we fail closed on any mismatch or missing entry; only if
-# it cannot be fetched at all (old tags predating checksums) do we warn and
-# continue, so older releases keep working.
-if curl -fsSLo "${TMPDIR}/SHA256SUMS" "$SUM_URL" 2>/dev/null; then
+# checksums file is produced by the same CI run that builds the binaries. Nothing
+# is installed unless the checksum can be fetched and matches.
+if curl -fsSLo "${TMPDIR}/SHA256SUMS" "$SUM_URL"; then
   expected=$(awk -v a="$ARTIFACT" '$2 == a {print $1}' "${TMPDIR}/SHA256SUMS")
   if [ -z "$expected" ]; then
     echo "error: no checksum listed for ${ARTIFACT} in SHA256SUMS" >&2
@@ -92,7 +90,8 @@ if curl -fsSLo "${TMPDIR}/SHA256SUMS" "$SUM_URL" 2>/dev/null; then
   fi
   echo "Verified checksum for ${ARTIFACT}"
 else
-  echo "warning: could not fetch SHA256SUMS; skipping verification" >&2
+  echo "error: could not download ${SUM_URL}; not installing" >&2
+  exit 1
 fi
 
 chmod +x "${TMPDIR}/${ARTIFACT}"

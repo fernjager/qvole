@@ -13,7 +13,7 @@ import (
 	"github.com/fernjager/qvole/internal/util"
 )
 
-// ProtocolVersion is the wire protocol version string (e.g. "0.3").
+// ProtocolVersion is the wire protocol version string (e.g. "0.4").
 const ProtocolVersion = engine.ProtocolVersion
 
 // Minimum and maximum code lengths enforced by the library.
@@ -174,7 +174,9 @@ func GenerateCode() (string, error) {
 	return util.GenerateCode()
 }
 
-// Nameplate derives a 4-character room identifier from a code.
+// Nameplate derives a relay room identifier from a code: the 4-digit prefix for
+// generated codes, otherwise 8 hex characters. For user-chosen codes it runs the
+// full password KDF, so it is deliberately slow.
 func Nameplate(code string) string {
 	return util.Nameplate(code)
 }

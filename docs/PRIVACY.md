@@ -13,13 +13,16 @@ handling by design.
 | Data | Why it's seen | Retention |
 |---|---|---|
 | **Your IP address + UDP port** | Inherent to UDP networking. Needed to route packets back to you | In-memory only, auto-evicted 1 min after last activity |
-| **Room name** (8-hex-char hash prefix of your connection code) | Registers you in a rendezvous room so your peer can find you | In-memory only, auto-evicted 1 min after last activity |
+| **Room name** (the first 4 digits of a generated code, or 8 hex characters derived from a code you chose) | Registers you in a rendezvous room so your peer can find you | In-memory only, auto-evicted 1 min after last activity |
 | **Message timing and sizes** | SPAKE2 handshake packets (REG, MSG, REGD, MSGD) transit the relay | Not retained. Relayed immediately, no message buffering |
 
 ### What the relay never sees
 
-- **Your connection code.** The relay only sees a SHA-256 hash prefix (8 hex
-  characters). The full code is never transmitted to the relay.
+- **Your connection code.** The full code is never transmitted to the relay. It
+  sees only the room name: the 4 digits at the start of a generated code (not the
+  words), or 8 hex characters computed from a code you chose using a deliberately
+  slow function. A short or guessable code can still be guessed from the latter,
+  so prefer generated codes or long random ones.
 - **Message payloads.** SPAKE2 blinded points are computationally indistinguishable
   from random data. Confirm payloads are AES-256-GCM encrypted with keys the relay
   never possesses.

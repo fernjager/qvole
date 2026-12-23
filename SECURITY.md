@@ -21,7 +21,7 @@ removing the attack surface entirely.
 
 | Layer | Mechanism | Protects Against | Limitation |
 |---|---|---|---|
-| **Code** | Random 52-bit `"NNNN-word-word-word"` | Online guessing, pre-shared secret distribution | 52 bits; relay rate-limiting needed |
+| **Code** | Random 52-bit `"NNNN-word-word-word"` | Online guessing, pre-shared secret distribution | The 4-digit prefix is public (it is the room name), leaving ~39 secret bits; per-session guess cap needed |
 | **SPAKE2 PAKE** | Password-Authenticated Key Exchange over P-384, dual generators M+N | MITM without the code; offline dictionary attacks on relay traffic | No forward secrecy for SPAKE2 keys themselves |
 | **Confirm HMAC** | `HMAC-SHA256(confirmKey, sortedPoints ∥ Ngen ∥ senderFingerprint ∥ receiverFingerprint ∥ nonce ∥ context)` | Impersonation or fingerprint substitution by a peer/relay who only observed the blinded exchange | Bound to SPAKE2 session and both TLS pins, not reused |
 | **Address encryption** | `AES-256-GCM(encKey, aad=sortedPoints, addr)` | Relay learning peer UDP addresses | Address padding is fixed-length, not variable |
@@ -81,17 +81,17 @@ purpose could be reused in another context:
 | Context | Info String | Usage |
 |---------|------------|-------|
 | Password → scalar | `"qvole-spake2-pw:"` | Password-to-scalar derivation (PBKDF2 salt + domain prefix) |
-| SPAKE2 generator M | `"qvole-spake2-M-v1"` | Custom generator for blinding |
-| SPAKE2 generator N | `"qvole-spake2-N-v1"` | Second generator for domain separation in HKDF salt and confirm HMAC |
+| SPAKE2 generator M | `"qvole-spake2-M-v2"` | Custom generator for blinding |
+| SPAKE2 generator N | `"qvole-spake2-N-v2"` | Second generator for domain separation in HKDF salt and confirm HMAC |
 | Session key derivation | `"qvole-spake2-session"` | HKDF key material extraction |
 | Confirm HMAC | `"qvole-spake2-confirm"` | HMAC authentication context (also includes both cert fingerprints and sender/receiver direction) |
-| Room from user code | `"qvole-nameplate:"` | SHA-256 prefix for relay room |
+| Room from user code | `"qvole-nameplate-v2"` | HKDF-SHA256 over the PBKDF2 output of the code, first 4 bytes |
 
 ### Entropy Budget
 
 | Component | Entropy | Source |
 |-----------|---------|--------|
-| Generated code | ~52 bits | 10,000 × 7762³ |
+| Generated code | ~52 bits, of which ~39 stay secret once the room name is seen | 10,000 × 7762³ |
 | Ephemeral scalars rM, rN | ~384 bits each (64 random bytes mod N) | `crypto/rand` |
 | ECDSA P-384 key | 384 bits | `crypto/rand` |
 | Confirm nonce | 128 bits | `crypto/rand` |
@@ -152,8 +152,10 @@ The code has ~52 bits of entropy. An attacker who knows the relay address can se
 the same room (by detecting a `MSGD` reply with a valid-looking SPAKE2 point).
 
 **Mitigation:** The relay rate-limits per client to 10 msg/s. At that rate,
-exhaustively searching 2⁵² codes would take ~10¹³ years. Rate limits are enforced
-in the relay's hot path and cannot be bypassed by a single UDP source.
+trying every word combination in one known room (7762³ ≈ 2³⁹) would take
+~1,500 years. Rate limits are enforced in the relay's hot path and cannot be
+bypassed by a single UDP source, and each peer answers at most 8 guesses per
+session (below).
 
 **Caveat on the code prefix:** generated room names are the 4-digit prefix, so
 an observer who sees a `REG` learns ~13 bits of the ~52-bit code. An online
@@ -168,8 +170,8 @@ to the hard cap can observe SPAKE2 blinded points but cannot decrypt metadata
 (protected by the SPAKE2 shared secret). A distributed attack cannot exceed a
 combined 200 msg/s toward a single target room (20 clients × 10 msg/s). The
 10-rooms-per-prefix limit (IPv6 is grouped by /64) further restricts the number of rooms an attacker can
-simultaneously probe from a single source. The 1-minute registration TTL bounds
-client lifetime regardless of re-REG activity.
+simultaneously probe from a single source, and one prefix can hold at most 4 of
+a room's client slots. Clients that stop sending `REG` are removed after 1 minute.
 
 **Per-session guess cap (v0.2.7):** each distinct SPAKE2 point a peer answers
 with a confirm gives the point's sender one offline-checkable guess at the
@@ -195,9 +197,10 @@ encrypted messaging, QR code in person, voice call).
 #### Room Collision from Code Prefix Overlap
 
 Two different codes may map to the same relay room: generated codes use the
-4-digit prefix directly; user-provided codes use `SHA-256("qvole-nameplate:" + code)[:4]`
-as an 8-hex-char (32-bit) room name. Room collisions occur with probability
-~1/2³² per code pair.
+4-digit prefix directly; user-provided codes use 4 bytes derived with HKDF from
+the code's PBKDF2 output, as an 8-hex-char (32-bit) room name. Room collisions
+occur with probability ~1/10⁴ per pair of generated codes and ~1/2³² per pair of
+user-provided codes.
 
 **Mitigation:** Room collision does not compromise security. Peers with different
 codes compute different `passwordScalar` values, producing different SPAKE2 keys.
@@ -205,6 +208,22 @@ The confirmation HMAC fails, and peers disconnect. The collision only allows a
 relay to observe cross-room traffic patterns; conversely, the traffic mixing
 makes it impossible for a relay observer to attribute individual MSGD messages
 to a specific peer pair, providing cover traffic at no cost.
+
+#### Guessing a User-Provided Code from Its Room Name
+
+The room name is public to the relay and to anyone on the path to it, so for a
+user-provided code it is a value that guesses can be checked against offline.
+
+**Mitigation:** The room name comes from the same 600,000-iteration PBKDF2 run as
+the SPAKE2 password scalar, so each guess costs the full KDF. A guess that
+matches is still only a candidate (1 in 2³² wrong guesses also match). This is
+computed once per connection and shared by both uses.
+
+**Residual risk:** The KDF slows guessing but cannot rescue a short or guessable
+code; see [Time to Break: User-Chosen Codes](#time-to-break-user-chosen-codes).
+Anyone who recovers a code that is still in use can connect as a peer. Generated
+codes do not have this exposure: their room name reveals the 4 digits and
+nothing about the words.
 
 ---
 
@@ -245,6 +264,11 @@ resilience; the relay is a single point of failure for rendezvous.
 - Non-blocking packet dispatch prevents the reader goroutine from stalling under load;
   packets are dropped when worker queues fill.
 - Per-prefix room cap (10; IPv6 grouped by /64) prevents a single host from exhausting all relay rooms.
+  It applies when joining a room, so clients already in one can keep refreshing.
+- Per-prefix client cap (4 per room) is checked every time a client is admitted,
+  so a single host cannot fill a room.
+- Pending (cookie-challenged) registrations are bounded per prefix, per room and
+  relay-wide, with separate relay-wide budgets for new and existing rooms.
 - Stale-room eviction before rejecting at capacity ensures active rooms can always
   be created even when the relay is near its 10,000-room limit.
 - REG rate limiter is sharded across 16 mutexes, eliminating the single global
@@ -567,7 +591,7 @@ exchange; the attacker would also need the code.
 
 #### Cross-Protocol Connection Prevention
 
-The QUIC listener uses ALPN `"qvole-v" + ProtocolVersion` (currently `"qvole-v0.3"`).
+The QUIC listener uses ALPN `"qvole-v" + ProtocolVersion` (currently `"qvole-v0.4"`).
 A `quic-go` client or server with a mismatched ALPN is rejected before the TLS
 handshake begins. This prevents accidental or malicious cross-protocol QUIC
 connections.
@@ -640,9 +664,9 @@ resolves the target address once and dials only the IP literal(s) permitted by
 the `-aF` allowlist (see `TunnelAllow.ForwardIPs`). Closing the DNS-rebinding and
 host-alias window means the allowlist check and the connect use the same resolved
 address, and `localhost` vs `127.0.0.1` are matched by address rather than by
-literal spelling. Hostnames in `-aF` are resolved once at startup; an entry that
-fails to resolve simply never matches, so the tunnel fails closed rather than
-over-permitting. The `-aL`/listen path keeps its textual bind-address matching.
+literal spelling. Hostnames in `-aF` are resolved once at startup and not again;
+an entry that fails to resolve never matches for the life of the process, so the
+tunnel fails closed rather than over-permitting. Restart to retry. The `-aL`/listen path keeps its textual bind-address matching.
 
 #### Control Stream Exchange
 
@@ -758,8 +782,8 @@ Limitations section).
 
 ### P-384 vs P-256 / X25519 / Ed25519
 
-`qvole` uses NIST P-384 for SPAKE2 and the ECDSA certificates (protocol 0.3;
-0.2 used P-256). The TLS 1.3 key exchange is the X25519MLKEM768 hybrid.
+`qvole` uses NIST P-384 for SPAKE2 and the ECDSA certificates (since
+protocol 0.3; 0.2 used P-256). The TLS 1.3 key exchange is the X25519MLKEM768 hybrid.
 
 > **December 2026:** P-256 and Curve25519 are both suspected to be weaker than
 > believed, while NSA guidance still lists P-384 and P-521 as acceptable. That
@@ -1005,12 +1029,12 @@ because protocol 0.2 used P-256 for both SPAKE2 and the TLS certificates.
 | TLS certificates | ECDSA P-256 | **ECDSA P-384** (`ecdsa_secp384r1_sha384`) |
 | TLS key exchange | X25519MLKEM768 by default, classical fallback possible | **X25519MLKEM768 required**, no fallback |
 
-Protocol 0.3 is wire-incompatible with 0.2 (ALPN `qvole-v0.3`). Both peers
-must upgrade.
+Protocol 0.3 was wire-incompatible with 0.2. Protocol 0.4 keeps all of the
+above.
 
 #### Exposure by component
 
-If the suspected weakness is limited to 256-bit curves, protocol 0.3 no longer
+If the suspected weakness is limited to 256-bit curves, qvole no longer
 uses an affected curve anywhere it matters. The table also covers the worse
 case where P-384 discrete logs become computable, whether classically or by
 a quantum computer.
@@ -1028,8 +1052,9 @@ log per transcript turns guessing the code into an offline search, either from
 a recording or after one active session. Each guess still costs a full
 PBKDF2-HMAC-SHA512 derivation (600,000 iterations), so:
 
-- **Generated codes (~52 bits):** about 2^52 × 600,000 ≈ 2^71 HMAC operations.
-  That is out of reach within the 90-second exchange window, so a *live* MITM
+- **Generated codes (~39 bits once the room is known):** about
+  2^39 × 600,000 ≈ 2^58 HMAC operations. Finishing within the 90-second exchange
+  window would take on the order of 150,000 high-end GPUs, so a *live* MITM
   stays impractical. Done offline against a recording, it recovers only the
   encrypted peer address and the fingerprints, never the data, because SPAKE2
   output does not feed the TLS traffic keys.
@@ -1076,7 +1101,7 @@ not anonymity or unlinkability.
 | Property | What it means | Status |
 |---|---|---|
 | **Anonymity** | An observer cannot determine which peers communicated. | ❌ Not provided. The relay sees both peers' real IPs, room names, message timing, and protocol phases. A network observer watching both the relay path and the direct P2P path can correlate the two flows. |
-| **Plausible deniability** | A peer can deny that any particular communication occurred beyond random-looking UDP packets. | ✅ Inherent. SPAKE2 blinded points are computationally indistinguishable from random. Room names are hex-encoded hashes. There is no persistent identity, no signed messages, and no session artifacts that prove *what* was communicated or *that* a specific conversation took place. |
+| **Plausible deniability** | A peer can deny that any particular communication occurred beyond random-looking UDP packets. | ✅ Inherent. SPAKE2 blinded points are computationally indistinguishable from random. Room names are four digits or eight hex characters. There is no persistent identity, no signed messages, and no session artifacts that prove *what* was communicated or *that* a specific conversation took place. |
 
 Concretely: a relay operator can prove "peer X at IP A sent a datagram to
 room R at time T", but cannot prove what the datagram contained (it is
@@ -1121,11 +1146,12 @@ room. This is a usability limitation, not a security issue.
 
 ### Code Entropy Ceiling
 
-The generated code has ~52 bits of entropy (10,000 × 7762³). User-provided
-codes can be up to 256 characters but the entropy is only as strong as the
-chosen code. 52 bits is sufficient against online brute-force with relay rate
-limiting, but may be marginal against a well-resourced attacker with access
-to the relay's traffic logs.
+The generated code has ~52 bits of entropy (10,000 × 7762³), of which ~39 remain
+secret from anyone who sees the room name. User-provided codes can be up to 256
+characters but are only as strong as the chosen code. This is sufficient against
+online guessing, which is capped per session. SPAKE2 gives an observer nothing to
+check guesses against offline unless P-384 discrete logs become computable (see
+[Post-Quantum and Elliptic-Curve Status](#post-quantum-and-elliptic-curve-status)).
 
 **PBKDF2 ceiling:** `PasswordToScalar` derives the scalar via PBKDF2-HMAC-SHA512
 (in `spake2/spake2.go`). The 512-bit output is reduced modulo the ~384-bit
@@ -1145,26 +1171,29 @@ recordings after the handoff contain no code-bound ciphertext.
 `PasswordToScalar` (`spake2/spake2.go`) maps the shared code
 to a curve scalar using PBKDF2-HMAC-SHA512 with **600,000 iterations** by
 default (tunable via `QVOLE_KDF_ITERATIONS`), producing one 64-byte block.
+The relay room name of a user-provided code comes from the same output.
 Each guess costs 600,000 HMAC-SHA512 computations (~1,200,000 SHA-512
 compressions). SHA-512's 64-bit arithmetic is relatively slower on GPUs than
 SHA-256, so the figures below (counted in hash operations) are conservative.
 
 #### Time to Break: Auto-Generated Codes (~52-bit)
 
-The effective work factor for auto-generated codes is
-2^52 × 600,000 ≈ 2^71.4 total HMAC-SHA512 operations (~71 bits of effort).
+This applies only if P-384 discrete logs become computable; until then a recorded
+exchange gives no way to test a guess. The attacker already knows the 4-digit
+prefix from the room name, so the search covers 7762³ ≈ 2^38.8 word combinations:
+2^38.8 × 600,000 ≈ 2^58 total HMAC-SHA512 operations.
 
 Assuming ~10^6 PBKDF2-10k-iter guesses/s on a single RTX 4090, the rate at
 600,000 iterations drops to ~16,700 guesses/s:
 
 | Resources | PBKDF2 guesses/s (600k) | Time to crack (avg) |
 |---|---|---|
-| 1× RTX 4090 | ~16,700 | ~4,280 years |
-| 10× RTX 4090 | ~167,000 | ~428 years |
-| 100× RTX 4090 | ~1,670,000 | ~42.8 years |
-| 1000× RTX 4090 | ~16,700,000 | ~4.28 years |
+| 1× RTX 4090 | ~16,700 | ~160 days |
+| 10× RTX 4090 | ~167,000 | ~16 days |
+| 100× RTX 4090 | ~1,670,000 | ~39 hours |
+| 1000× RTX 4090 | ~16,700,000 | ~4 hours |
 
-Even at the 1000-GPU scale (~4.3 years), the attacker recovers only
+Even then, the attacker recovers only
 **connection metadata**: peer UDP addresses and certificate fingerprints.
 TLS 1.3 ephemeral (EC)DHE key exchange is independent of both the SPAKE2
 keys and the certificate keys; user data remains unrecoverable.
@@ -1173,7 +1202,7 @@ keys and the certificate keys; user data remains unrecoverable.
 
 The SPAKE2 exchange completes in seconds (typically 5-30s, max 90 s
 deadline). After the handoff to direct QUIC, code-derived keys are never
-used again. The PBKDF2 amplification (52 bits → ~71 bits of effort) is
+used again. The PBKDF2 amplification (~39 bits → ~58 bits of effort) is
 proportionate to the threat for three reasons:
 
 1. **Bounded exposure window.** The attacker must capture relay traffic
@@ -1185,7 +1214,7 @@ proportionate to the threat for three reasons:
    they sent. TLS 1.3 forward secrecy ensures data traffic is never
    recoverable, even if the code and SPAKE2 session keys are fully
    compromised after the session.
-3. **Manageable latency.** 600,000 PBKDF2-SHA256 iterations take ~300ms-1.2s
+3. **Manageable latency.** 600,000 PBKDF2-HMAC-SHA512 iterations take ~300ms-1.2s
    on a modern CPU. The per-side compute cost is a small fraction of the
    total exchange time dominated by relay round-trips and hole punching.
    On a 400MHz embedded CPU the derivation may take 2-10s, still well
@@ -1193,10 +1222,19 @@ proportionate to the threat for three reasons:
 
 #### Time to Break: User-Chosen Codes
 
-The iteration count raises the bar substantially for weak user-chosen codes.
-An 8-character alphanumeric code (~48 bits at best) takes ~2.1 million years
-on a single RTX 4090 (at ~16,700 guesses/s), or ~640 years on 100 GPUs.
-Users should prefer auto-generated codes or long passphrases.
+Guesses at a user-chosen code can be checked offline against its room name, at
+the full KDF cost per guess. Average times at ~16,700 guesses/s per RTX 4090:
+
+| Code | 1× RTX 4090 | 100× RTX 4090 |
+|---|---|---|
+| Dictionary word, name, or common password (≤ 10⁷ candidates) | minutes | seconds |
+| 8 random lowercase letters and digits (~41 bits) | ~2.7 years | ~10 days |
+| 8 random mixed-case letters and digits (~48 bits) | ~207 years | ~2 years |
+| 32 random hex characters (128 bits) | infeasible | infeasible |
+
+Codes people make up are far weaker than random ones of the same length. Prefer
+generated codes. If you set your own, make it long and random, for example
+`openssl rand -hex 16`, especially if you reuse it for a standing connection.
 
 #### Why Not Argon2id
 
@@ -1242,8 +1280,9 @@ a cosmetic limitation, not a security concern.
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| Code guessed online (via rate-limited relay) | Negligible | Full compromise | Rate limits, high entropy |
-| Offline dictionary attack on recorded relay traffic | Negligible (52-bit auto) / Medium (user-chosen) | SPAKE2 session key recovery; metadata exposure | PBKDF2 with 600,000 iterations (~71-bit effective effort); auto codes infeasible, user codes hardened |
+| Code guessed online (via rate-limited relay) | Negligible (generated) | Full compromise | At most 8 guesses per session, rate limits, high entropy |
+| User-chosen code guessed offline from its room name | Negligible if long and random; high if short or guessable | Attacker can connect as a peer while the code is in use | Room name derived through PBKDF2 (600,000 iterations); use generated or long random codes |
+| Offline dictionary attack on recorded SPAKE2 messages | Negligible: needs P-384 discrete logs | SPAKE2 session key recovery; metadata exposure | SPAKE2 gives no offline check; PBKDF2 with 600,000 iterations if the curve fails |
 | Code compromised post-session + recorded relay traffic | Low | Metadata recovery (addresses, fingerprints); no data decryption | TLS 1.3 forward secrecy for data |
 | RNG compromise → key recovery | Low (OS-level) | Full compromise | Defense in depth (OS, Go runtime) |
 | Traffic analysis identifies peers | Moderate | Loss of anonymity | Fixed message sizes |
@@ -1251,7 +1290,7 @@ a cosmetic limitation, not a security concern.
 | Hole punch spoofing on shared L2 network | Low-Medium | Denial of service (IP-only port matching, first-packet-wins race); no data compromise | TLS fingerprint pinning; reconnect with new code |
 | Forward listener binds to 0.0.0.0 unintentionally | Low | Local privilege escalation | 3-part `-L lport:raddr:rport` defaults the listen address to 127.0.0.1; 4-part `-L :lport:raddr:rport` (empty listen host) also defaults to 127.0.0.1; explicit `0.0.0.0` still binds all interfaces |
 | Peer requests access to internal services | Low (code-authenticated peer) | Exposure of non-allowlisted local services or listener ports | Per-request `-aL`/`-aF` allowlist; nothing accepted by default; `-a` (allow all) is explicit and not safe. Peer `-L` forward targets are resolved once and pinned to allowlisted IP literals (DNS-rebinding resistant). Note: empty-host entries like `:8081` match any host on that port, including internal and cloud-metadata endpoints |
-| Classical break of 256-bit curves (P-256 / X25519, suspected Dec 2026, unconfirmed) | Unknown; under active review | None for protocol 0.3: SPAKE2 and certs are on P-384, data on the ML-KEM hybrid | P-384 SPAKE2 and certificates; hybrid TLS key exchange |
+| Classical break of 256-bit curves (P-256 / X25519, suspected Dec 2026, unconfirmed) | Unknown; under active review | None since protocol 0.3: SPAKE2 and certs are on P-384, data on the ML-KEM hybrid | P-384 SPAKE2 and certificates; hybrid TLS key exchange |
 | Break of P-384 discrete logs (classical or quantum) | Low / futuristic | Data stays confidential (ML-KEM hybrid). Live MITM is possible for user-chosen codes or with real-time cert key recovery. Metadata is exposed for recorded sessions | Hybrid TLS key exchange; ephemeral certs; PBKDF2-hardened generated codes |
 | Cryptographic break of SHA-256, AES-GCM, or ML-KEM | Negligible | Full compromise | Standard model; common to all TLS-based systems |
 | Post-quantum adversary, passive (record now, decrypt later) | Futuristic | Metadata only (peer addresses, fingerprints); no data decryption | Required hybrid X25519MLKEM768 TLS key exchange |

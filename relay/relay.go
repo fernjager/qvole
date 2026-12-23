@@ -407,36 +407,22 @@ func (r *relayServer) handleReg(room string, cookie []byte, src *net.UDPAddr) {
 			// expired (pendingRegTTL) or was evicted. Re-issue a fresh
 			// challenge via the pending store instead of dropping, so a client
 			// whose handshake outlived the pending entry can still complete.
-			// No room is created here, so this can't be abused to inflate the
-			// room table; the same caps as an initial REG apply.
-			if countIPRooms(srcIP) >= maxRoomsPerIP {
-				dropPacket(src, "Room limit per IP reached for %s", srcStr)
-				return
-			}
-			if countPendingForIP(srcIP) >= maxPendingPerIP {
-				dropPacket(src, "Pending limit per IP reached for %s", srcStr)
-				return
-			}
-			cb := make([]byte, pendingCookieBytes)
-			if _, err := rand.Read(cb); err != nil {
-				util.LogRelay.PrintfWarn("rand cookie failed: %v", err)
-				return
-			}
-			if !storePendingReg(room, srcStr, &pendingReg{
-				cookie:       cb,
-				createdAt:    time.Now(),
-				resolvedAddr: src,
-			}) {
-				dropPacket(src, "Pending store full for %s", srcStr)
-				return
-			}
-			r.sendRegChallenge(room, cb, src)
+			r.handleInitialReg(room, src)
 			return
 		}
 		entry.mu.Lock()
 		shard.mu.RUnlock()
 		pend, exists := entry.pending[srcStr]
-		if !exists || !bytes.Equal(pend.cookie, cookieBytes) {
+		if !exists {
+			// No challenge is outstanding: this is a client refreshing its
+			// registration with the cookie it was admitted with, or one whose
+			// challenge expired. A cookie adds nothing here, so handle it
+			// exactly like a cookieless REG (refresh, or a new challenge).
+			entry.mu.Unlock()
+			r.handleInitialReg(room, src)
+			return
+		}
+		if !bytes.Equal(pend.cookie, cookieBytes) {
 			entry.mu.Unlock()
 			dropPacket(src, "Dropped REG with mismatched cookie from %s in room %s", srcStr, room)
 			return
@@ -455,6 +441,11 @@ func (r *relayServer) handleReg(room string, cookie []byte, src *net.UDPAddr) {
 		if len(entry.udpClients) >= maxClientsHard && entry.udpClients[srcStr] == nil {
 			entry.mu.Unlock()
 			dropPacket(src, "Room %s at hard cap (%d), rejecting %s (cookie admission)", room, maxClientsHard, srcStr)
+			return
+		}
+		if entry.udpClients[srcStr] == nil && entry.countPrefixClients(srcIP) >= maxClientsPerPrefixPerRoom {
+			entry.mu.Unlock()
+			dropPacket(src, "Room %s per-prefix client limit (%d) reached for %s (cookie admission)", room, maxClientsPerPrefixPerRoom, srcStr)
 			return
 		}
 		if entry.udpClients[srcStr] == nil {
@@ -501,7 +492,15 @@ func (r *relayServer) handleReg(room string, cookie []byte, src *net.UDPAddr) {
 		return
 	}
 
-	// No cookie: initial REG.
+	r.handleInitialReg(room, src)
+}
+
+// handleInitialReg handles a REG that carries no usable cookie: it refreshes an
+// already-admitted client or issues a cookie challenge. The caller has already
+// applied the REG rate limit.
+func (r *relayServer) handleInitialReg(room string, src *net.UDPAddr) {
+	srcStr := src.String()
+	srcIP := ipKey(srcStr)
 	shard := shardFor(room)
 
 	shard.mu.Lock()

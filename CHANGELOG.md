@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-23
+
+Protocol 0.4 (ALPN `qvole-v0.4`). Not compatible with 0.3: both peers must
+upgrade. Relays work with either version; upgrading them is recommended.
+
+### Changed
+- Derive the relay room of user-chosen codes from the PBKDF2 output of the code.
+  Generated codes keep their 4-digit room. `Nameplate()` returns a new value for
+  user-chosen codes and is slower.
+- Relay: apply client and registration limits consistently, and refresh clients
+  that re-register with their original cookie.
+- Tunnel: resolve `-aF` hostnames only at startup.
+- `install.sh` stops if the release checksums cannot be downloaded.
+- Update Go to 1.27.5, `quic-go` to v0.67.0, `golang.org/x/crypto` to v0.62.0,
+  `golang.org/x/net` to v0.65.0, and `golang.org/x/sys` to v0.51.0.
+- Pin GitHub Actions to commit hashes and container base images to digests.
+
+### Documentation
+- Revise the code-strength and cracking-time figures in `SECURITY.md`, and add
+  advice on choosing your own code.
+
 ## [0.3.0] - 2026-12-09
 
 Protocol 0.3 (ALPN `qvole-v0.3`). Not compatible with 0.2: mismatched peers

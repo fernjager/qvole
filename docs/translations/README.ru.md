@@ -73,7 +73,7 @@ curl -fsSL https://get.qvole.dev | sh
 git clone https://github.com/fernjager/qvole && cd qvole && make && sudo make install
 ```
 
-(Требуется Go 1.27+)
+(Требуется Go 1.27.5+)
 
 ---
 

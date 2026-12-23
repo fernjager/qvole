@@ -73,7 +73,7 @@ curl -fsSL https://get.qvole.dev | sh
 git clone https://github.com/fernjager/qvole && cd qvole && make && sudo make install
 ```
 
-（需要 Go 1.27 或更高版本）
+（需要 Go 1.27.5 或更高版本）
 
 ---
 

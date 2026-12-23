@@ -10,6 +10,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"github.com/fernjager/qvole/internal/util"
+	"github.com/fernjager/qvole/spake2"
 )
 
 // PeerConfig holds optional overrides for connection parameters.
@@ -78,8 +79,6 @@ func ConnectPeerWithConfig(ctx context.Context, relayAddr string, code string, c
 		fmt.Fprintf(os.Stderr, codeOutputFmt, code)
 	}
 
-	room := util.Nameplate(code)
-
 	myCert, err := util.GenerateSelfSignedCert(certCommonName)
 	if err != nil {
 		return nil, false, fmt.Errorf("generate cert: %w", err)
@@ -91,6 +90,11 @@ func ConnectPeerWithConfig(ctx context.Context, relayAddr string, code string, c
 		return nil, false, fmt.Errorf("resolve relay: %w", err)
 	}
 
+	// One KDF run yields both the room name and the SPAKE2 password scalar.
+	key := spake2.NewPasswordKey(code)
+	defer key.Destroy()
+	room := util.NameplateForKey(code, key)
+
 	// Use a connected UDP socket for the exchange phase so the kernel
 	// filters spoofed packets from non-relay sources on shared networks.
 	exchangeConn, err := net.DialUDP("udp", nil, relayUDPAddr)
@@ -98,7 +102,7 @@ func ConnectPeerWithConfig(ctx context.Context, relayAddr string, code string, c
 		return nil, false, fmt.Errorf("dial relay: %w", err)
 	}
 
-	peerAddrStr, peerFingerprint, isServer, confirmMsg, err := registerAndExchange(ctx, exchangeConn, room, code, myFingerprint, cfg)
+	peerAddrStr, peerFingerprint, isServer, confirmMsg, err := registerAndExchange(ctx, exchangeConn, room, key, myFingerprint, cfg)
 	localAddr, ok := exchangeConn.LocalAddr().(*net.UDPAddr)
 	exchangeConn.Close()
 	if !ok {

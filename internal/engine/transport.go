@@ -15,11 +15,11 @@ import (
 )
 
 const (
-	// Protocol 0.3 moves SPAKE2 and the TLS certificates from P-256 to
-	// P-384 and requires the hybrid post-quantum TLS key exchange. It is
-	// intentionally wire-breaking, like 0.2 (which bound both certificate
-	// fingerprints into the SPAKE2 session key and confirm HMAC).
-	ProtocolVersion                       = "0.3"
+	// Protocol 0.4 derives the relay room of a user-chosen code from the
+	// PBKDF2 output. Like 0.3 (P-384, required hybrid post-quantum key
+	// exchange) and 0.2 (fingerprint binding), it is intentionally
+	// wire-breaking.
+	ProtocolVersion                       = "0.4"
 	defaultKeepAlivePeriod                = 5 * time.Second
 	defaultMaxIdleTimeout                 = 2 * time.Minute
 	defaultHandshakeIdleTimeout           = 30 * time.Second

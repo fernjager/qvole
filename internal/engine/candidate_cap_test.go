@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fernjager/qvole/spake2"
 )
 
 // randomSpakePayload returns a well-formed SPAKE2 payload (two valid P-384
@@ -57,7 +59,7 @@ func TestRegisterAndExchange_CandidateCapBoundsGuesses(t *testing.T) {
 	const room = "capt"
 	resultCh := make(chan error, 1)
 	go func() {
-		_, _, _, _, err := registerAndExchange(ctx, udpConn, room, "candidate-cap-test-code", testFingerprint, PeerConfig{})
+		_, _, _, _, err := registerAndExchange(ctx, udpConn, room, spake2.NewPasswordKey("candidate-cap-test-code"), testFingerprint, PeerConfig{})
 		resultCh <- err
 	}()
 

@@ -2,9 +2,7 @@ package util
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 
@@ -48,12 +46,23 @@ func randInt(max int) (int, error) {
 	}
 }
 
-// Nameplate derives a 4-byte room identifier from a code. For auto-generated codes
-// it uses the numeric prefix; otherwise it returns a truncated SHA-256 hash.
+// Nameplate derives a relay room identifier from a code: the numeric prefix for
+// auto-generated codes, otherwise 8 hex characters derived from the PBKDF2
+// output. The latter runs the full KDF; callers that also need the SPAKE2 state
+// should use NameplateForKey to run it only once.
 func Nameplate(code string) string {
 	if GeneratedCodeRe.MatchString(code) {
 		return code[:4]
 	}
-	h := sha256.Sum256([]byte("qvole-nameplate:" + code))
-	return hex.EncodeToString(h[:4])
+	key := spake2.NewPasswordKey(code)
+	defer key.Destroy()
+	return key.RoomID()
+}
+
+// NameplateForKey is Nameplate for a code whose key is already derived.
+func NameplateForKey(code string, key *spake2.PasswordKey) string {
+	if GeneratedCodeRe.MatchString(code) {
+		return code[:4]
+	}
+	return key.RoomID()
 }

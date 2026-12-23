@@ -70,10 +70,10 @@ relay$ qvole relay --listen :9009
 curl -fsSL https://get.qvole.dev | sh
 ```
 
-The installer fetches the binary over HTTPS and, for releases that publish a
-`SHA256SUMS` file (newer releases), verifies the download's SHA-256 against it
-before installing. A checksum mismatch aborts the install; older releases that
-predate the checksum file install with a warning.
+The installer fetches the binary over HTTPS and verifies its SHA-256 against the
+release's `SHA256SUMS` file before installing. It stops without installing if the
+checksum doesn't match or can't be downloaded, so releases that predate the
+checksum file have to be installed manually.
 
 **From source:**
 
@@ -81,7 +81,7 @@ predate the checksum file install with a warning.
 git clone https://github.com/fernjager/qvole && cd qvole && make && sudo make install
 ```
 
-(Requires Go 1.27.4+)
+(Requires Go 1.27.5+)
 
 ---
 
@@ -196,10 +196,16 @@ session keys, decrypt traffic, or impersonate a peer.
 
 > **December 2026 notice:** NSA, NIST, Anthropic and OpenAI have warned of newly
 > found weaknesses in widely used public-key algorithms. 256-bit elliptic curves
-> such as P-256 are suspected but not confirmed. In response, protocol 0.3 moves
-> SPAKE2 and the certificates to P-384, and data encryption relies on ML-KEM,
-> which is stated to be unaffected. Peers on protocol 0.2 cannot pair with 0.3.
+> such as P-256 are suspected but not confirmed. Since protocol 0.3, SPAKE2 and
+> the certificates use P-384, and data encryption relies on ML-KEM, which is
+> stated to be unaffected.
 > Generated codes remain the safest choice. Details: [SECURITY.md → Post-Quantum and Elliptic-Curve Status](./SECURITY.md#post-quantum-and-elliptic-curve-status).
+
+**Both peers must run 0.4.** Protocol 0.4 does not connect to 0.3 or earlier.
+Relays of any version work with it.
+
+**Choosing a code:** the generated code is the secure default. If you set your
+own, make it long and random (for example `openssl rand -hex 16`).
 
 Refer to the above for a detailed breakdown where we cover the threat model, protocol security analysis,
 design tradeoffs, and limitations.

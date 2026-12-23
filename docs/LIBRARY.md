@@ -188,7 +188,10 @@ Generates a human-readable code like `"0000-word-word-word"`.
 ```go
 func Nameplate(code string) string
 ```
-Derives a room identifier from a code (4-digit prefix for generated codes, 8 hex chars for user codes).
+Derives a room identifier from a code (4-digit prefix for generated codes, 8 hex
+chars for user codes). For user codes it runs the full PBKDF2 derivation, so it
+is slow (a few hundred milliseconds); avoid calling it in a loop. The result for
+user codes differs from qvole 0.3 and earlier.
 
 ```go
 func ParseTunnelRequest(spec, typ string) (*TunnelRequest, error)

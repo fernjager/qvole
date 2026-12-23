@@ -1037,3 +1037,47 @@ func TestSPAKE2_GoldenVectors(t *testing.T) {
 		t.Error("shared secrets differ between roles")
 	}
 }
+
+// TestPasswordKey_MatchesDirectDerivation checks that the shared derivation
+// yields the same scalar as PasswordToScalar and survives State.Destroy.
+func TestPasswordKey_MatchesDirectDerivation(t *testing.T) {
+	const pw = "password-key-test"
+	key := NewPasswordKey(pw)
+	want := PasswordToScalar(pw)
+	if key.scalar.Cmp(want) != 0 {
+		t.Fatal("PasswordKey scalar differs from PasswordToScalar")
+	}
+	s, err := key.NewState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Destroy()
+	if key.scalar.Cmp(want) != 0 {
+		t.Fatal("State.Destroy changed the shared key")
+	}
+	if key.RoomID() != NewPasswordKey(pw).RoomID() {
+		t.Fatal("RoomID is not deterministic")
+	}
+	key.Destroy()
+	if key.scalar.Sign() != 0 {
+		t.Fatal("Destroy did not zero the scalar")
+	}
+}
+
+// TestRoomID_GoldenVectors pins protocol 0.4 room identifiers. Independent
+// implementations pin the same values.
+func TestRoomID_GoldenVectors(t *testing.T) {
+	if kdfIterations != 600000 {
+		t.Skip("golden vectors assume the default 600000 KDF iterations")
+	}
+	for pw, want := range map[string]string{
+		"":                                 "fd2b8d8a",
+		"hello":                            "8aed2ca6",
+		"my-secret-code":                   "763b9328",
+		"0123456789abcdef0123456789abcdef": "e09b7901",
+	} {
+		if got := NewPasswordKey(pw).RoomID(); got != want {
+			t.Errorf("RoomID(%q) = %q, want %q", pw, got, want)
+		}
+	}
+}

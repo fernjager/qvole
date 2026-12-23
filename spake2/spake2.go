@@ -11,6 +11,7 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/big"
@@ -128,27 +129,53 @@ func ComputeWeierstrassY(curve elliptic.Curve, x *big.Int) *big.Int {
 	return nil
 }
 
-// PasswordToScalar maps a password string to a scalar in [1, N-1] via
-// PBKDF2-HMAC-SHA512 (one 64-byte block, reduced mod N with negligible bias)
-// with domain separation and tunable iterations. Never
-// returns zero. If the initial derivation maps to zero, it retries with a
-// counter appended to the input (deterministic, both peers iterate identically).
+// nameplateInfo is the HKDF label that separates the relay room identifier
+// from the SPAKE2 password scalar, which come from the same PBKDF2 output.
+const nameplateInfo = "qvole-nameplate-v2"
+
+// roomIDLen is the byte length of a room identifier derived from a code.
+const roomIDLen = 4
+
+// PasswordKey holds the values derived from one PBKDF2 run over a password:
+// the SPAKE2 password scalar and the relay room identifier. Deriving both from
+// the stretched output means the public room identifier cannot be used to test
+// password guesses more cheaply than the KDF allows, and a connection still
+// pays for the KDF only once.
+type PasswordKey struct {
+	scalar *big.Int
+	roomID [roomIDLen]byte
+}
+
+// NewPasswordKey stretches password with PBKDF2-HMAC-SHA512 (one 64-byte block)
+// and derives the password scalar and room identifier from it.
+//
+// The scalar is the output reduced mod N (negligible bias) and is never zero:
+// if the initial derivation maps to zero, it retries with a counter appended to
+// the input (deterministic, both peers iterate identically). The room
+// identifier always comes from the first derivation.
 // The iteration count is configurable via QVOLE_KDF_ITERATIONS (default 600000).
 // Both peers must use the same iteration count.
-func PasswordToScalar(password string) *big.Int {
+func NewPasswordKey(password string) *PasswordKey {
 	pwBytes := []byte("qvole-spake2-pw:" + password)
+	defer ZeroBytes(pwBytes)
 	salt := []byte("qvole-spake2-p384-pw:")
+	k := &PasswordKey{}
 	for counter := uint64(0); ; counter++ {
 		var h []byte
 		if counter == 0 {
 			h = pbkdf2.Key(pwBytes, salt, kdfIterations, wideLen, sha512.New)
+			reader := hkdf.New(sha256.New, h, nil, []byte(nameplateInfo))
+			if _, err := io.ReadFull(reader, k.roomID[:]); err != nil {
+				// HKDF only fails past 255 hash blocks; four bytes cannot.
+				panic("spake2: hkdf room id: " + err.Error())
+			}
 		} else {
 			var b [8]byte
 			binary.BigEndian.PutUint64(b[:], counter)
 			// Build the counter-appended input in a dedicated allocation:
 			// append(pwBytes, ...) would write into pwBytes' backing array
 			// if it ever had spare capacity, corrupting the next iteration's
-			// input (see KDF retry loop above).
+			// input.
 			in := make([]byte, 0, len(pwBytes)+len(b))
 			in = append(in, pwBytes...)
 			in = append(in, b[:]...)
@@ -159,10 +186,21 @@ func PasswordToScalar(password string) *big.Int {
 		ZeroBytes(h)
 		s.Mod(s, Curve.Params().N)
 		if s.Sign() != 0 {
-			ZeroBytes(pwBytes)
-			return s
+			k.scalar = s
+			return k
 		}
 	}
+}
+
+// RoomID returns the relay room identifier: 8 lowercase hex characters.
+func (k *PasswordKey) RoomID() string {
+	return hex.EncodeToString(k.roomID[:])
+}
+
+// PasswordToScalar maps a password string to a scalar in [1, N-1]. See
+// NewPasswordKey for the derivation.
+func PasswordToScalar(password string) *big.Int {
+	return NewPasswordKey(password).scalar
 }
 
 func generatorScalar(gx, gy *big.Int, scalar *big.Int) (x, y *big.Int) {
@@ -220,8 +258,14 @@ type State struct {
 // (rM*G + w*M and rN*G + w*N). The caller determines the protocol role after
 // seeing the peer's points and uses the appropriate point via ComputeShared.
 func NewState(password string) (*State, error) {
-	curve := Curve
-	pwScalar := PasswordToScalar(password)
+	return NewPasswordKey(password).NewState()
+}
+
+// NewState is like the package-level NewState but reuses an already derived
+// key instead of running the KDF again. The state gets its own copy of the
+// scalar, so State.Destroy does not affect k.
+func (k *PasswordKey) NewState() (*State, error) {
+	pwScalar := new(big.Int).Set(k.scalar)
 
 	scalarM, err := randomScalar()
 	if err != nil {
@@ -231,7 +275,7 @@ func NewState(password string) (*State, error) {
 	if err != nil {
 		return nil, fmt.Errorf("spake2 randN: %w", err)
 	}
-	return newStateFromScalars(curve, pwScalar, scalarM, scalarN), nil
+	return newStateFromScalars(Curve, pwScalar, scalarM, scalarN), nil
 }
 
 // newStateFromScalars builds the blinded points from reduced ephemeral
@@ -283,10 +327,16 @@ func ZeroBytes(b []byte) {
 	}
 }
 
+// Destroy attempts to zero the password scalar. See State.Destroy for the
+// limits of zeroing a big.Int.
+func (k *PasswordKey) Destroy() {
+	k.scalar.SetInt64(0)
+}
+
 // Destroy attempts to zero sensitive big.Int fields.
 // SetInt64(0) replaces the internal representation but does not guarantee
 // wiping the old nat backing array; Go provides no safe mechanism for that.
-// The critical source byte buffers are zeroed explicitly in NewState.
+// The critical source byte buffers are zeroed explicitly where they are created.
 func (s *State) Destroy() {
 	if s.pwScalar != nil {
 		s.pwScalar.SetInt64(0)

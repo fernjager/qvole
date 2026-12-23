@@ -130,7 +130,7 @@ func (a TunnelAllow) ForwardIPs(ctx context.Context, addr string) (ips []net.IP,
 // matchForwardIPs reports whether ip:port is permitted by the -aF allowlist.
 func (a TunnelAllow) matchForwardIPs(ip net.IP, port string) bool {
 	rules := a.forwardRules
-	if len(rules) == 0 && len(a.Forward) > 0 {
+	if !a.resolved && len(rules) == 0 && len(a.Forward) > 0 {
 		// Fallback for callers that construct a TunnelAllow without Resolve()
 		// (e.g. tests): build the rules lazily.
 		rules = buildForwardRules(a.Forward)

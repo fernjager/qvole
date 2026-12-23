@@ -192,8 +192,8 @@ type peerCandidate struct {
 // registerAndExchange runs the relay registration and SPAKE2 exchange. On
 // success, confirmMsg is the relay-ready confirm that matched, which the
 // caller keeps resending (see lingerConfirm) in case the peer missed it.
-func registerAndExchange(ctx context.Context, udpConn *net.UDPConn, room, code string, myFingerprint []byte, cfg PeerConfig) (peerAddr string, peerFingerprint []byte, isServer bool, confirmMsg []byte, err error) {
-	state, err := spake2.NewState(code)
+func registerAndExchange(ctx context.Context, udpConn *net.UDPConn, room string, key *spake2.PasswordKey, myFingerprint []byte, cfg PeerConfig) (peerAddr string, peerFingerprint []byte, isServer bool, confirmMsg []byte, err error) {
+	state, err := key.NewState()
 	if err != nil {
 		return "", nil, false, nil, fmt.Errorf("spake2 state: %w", err)
 	}

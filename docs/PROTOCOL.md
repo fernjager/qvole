@@ -65,8 +65,26 @@ dictionary of 7762 words. Generated codes have ~52 bits of entropy.
 **Room derivation**, the relay room name is derived from the code:
 
 - Generated codes: the 4-digit prefix is the room name directly (e.g. `"9908"`).
-- User-provided codes: the first 4 bytes of `SHA-256("qvole-nameplate:" + code)`
-  as hex (e.g. `"a1b2c3d4"`).
+- User-provided codes: 4 bytes derived from the PBKDF2 output of the code, as
+  lowercase hex (e.g. `"a1b2c3d4"`):
+
+  ```
+  stretched = PBKDF2-HMAC-SHA512("qvole-spake2-pw:" + code, "qvole-spake2-p384-pw:", 600000, 64)
+  room      = hex(HKDF-SHA256(ikm=stretched, salt="", info="qvole-nameplate-v2", 4))
+  ```
+
+  `stretched` is the same value that yields the SPAKE2 password scalar (Phase 2),
+  so an implementation runs PBKDF2 once and uses it for both. Test vectors:
+
+  | Code | Room |
+  |---|---|
+  | `hello` | `8aed2ca6` |
+  | `my-secret-code` | `763b9328` |
+  | `0123456789abcdef0123456789abcdef` | `e09b7901` |
+
+A code counts as generated if it starts with four digits and a hyphen. Peers with
+different `QVOLE_KDF_ITERATIONS` values derive different rooms for user-provided
+codes and never meet.
 
 Both peers compute the same room name and connect to the same relay.
 
@@ -104,6 +122,10 @@ Peer         Relay
 
 **Registration lifecycle:**
 - Clients expire after 1 min without a REG message.
+- A REG from an already-admitted address refreshes it and is answered with
+  `REGD <room> OK <addr>`, with or without the cookie it was admitted with.
+- A cookie with no outstanding challenge behind it is ignored: the REG is handled
+  as if it had none, so an expired client receives a new challenge.
 - Rooms expire when empty for 1 min.
 - Pending (cookie-challenged) registrations expire after 5 s.
 - A cleanup sweep runs every 1 min for rooms and every 5 s for rate-limit maps.
@@ -149,7 +171,7 @@ reset-on-failure.
 
 Each peer:
 
-Protocol 0.3 runs SPAKE2 over **NIST P-384** (0.2 used P-256).
+Since protocol 0.3, SPAKE2 runs over **NIST P-384** (0.2 used P-256).
 
 1. Generates two independent ephemeral scalars, one for each blinded point,
    each by reducing 64 random bytes modulo the P-384 group order (bias below
@@ -360,7 +382,7 @@ Peer A (server)                           Peer B (client)
 - **Peer verification:** `InsecureSkipVerify: true` disables standard CA-chain
   validation. Instead, a custom callback compares `SHA-256(peer's DER cert)`
   against the fingerprint from SPAKE2 using constant-time comparison.
-- **ALPN:** `"qvole-v0.3"`.
+- **ALPN:** `"qvole-v0.4"`.
 - **Mutual auth:** Server requires client certificate; client sends its cert.
 - **No uni-directional streams:** `MaxIncomingUniStreams = -1` (quic-go
   clamps negative values to 0; a literal `0` would select the default of 100).
@@ -677,7 +699,7 @@ Wire compatibility is gated **only** by the ALPN string, which is derived from
 the protocol version, not the software version. Peers negotiate the protocol
 version via TLS ALPN; the relay is unaware of versioning.
 
-**ALPN string:** `"qvole-v<MAJOR>.<MINOR>"` (e.g. `"qvole-v0.3"`).
+**ALPN string:** `"qvole-v<MAJOR>.<MINOR>"` (e.g. `"qvole-v0.4"`).
 
 The `ProtocolVersion` constant (`internal/engine/transport.go`) is
 hand-maintained and bumped **only** when the wire format changes: SPAKE2 layout,
@@ -685,10 +707,14 @@ relay message format, certificate algorithm, domain separation strings, or the
 ALPN string itself. Peers that don't agree on `MAJOR.MINOR` fail before any
 application data flows. A change to the SPAKE2 curve or encoding (as in
 `0.2 → 0.3`) already stops the relay exchange from matching, so those peers
-time out during the exchange rather than reaching the TLS ALPN check.
+time out during the exchange rather than reaching the TLS ALPN check. Between
+`0.3` and `0.4`, peers with a user-provided code wait in different rooms and time
+out, while peers with a generated code finish the exchange and then fail the ALPN
+check.
 
 | Protocol | Changes |
 |---|---|
+| `0.4` | Room name of user-provided codes derived from the PBKDF2 output |
 | `0.3` | SPAKE2 and certificates on P-384; hybrid `X25519MLKEM768` TLS key exchange required |
 | `0.2` | Both certificate fingerprints bound into the SPAKE2 session key and confirm |
 | `0.1` | Initial protocol |
@@ -765,6 +791,6 @@ use a command that writes before it reads (most do); avoid `cat` and a bare
 A real fix writes a small application-level header immediately after
 `OpenStreamSync`, as the tunnel data stream already does, and strips it on read.
 Adding a header changes the stream format for every peer speaking
-ALPN `qvole-v0.3` (section 6), so it is wire-breaking and requires either a
+ALPN `qvole-v0.4` (section 6), so it is wire-breaking and requires either a
 protocol version bump or an explicit capability negotiated during the
 handshake.
