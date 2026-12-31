@@ -611,7 +611,7 @@ func (r *relayServer) handleMsg(payload []byte, src *net.UDPAddr) {
 	}
 	room, phase, body := string(parts[0]), string(parts[1]), string(parts[2])
 	if phase != "spake2" && phase != "confirm" {
-		dropPacket(src, "Dropped MSG with unknown phase %q from %s in room %s", phase, src, room)
+		dropPacket(src, "Dropped MSG with unknown phase %q from %s in room %q", phase, src, room)
 		return
 	}
 	if !validRoomName(room) {

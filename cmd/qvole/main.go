@@ -25,7 +25,7 @@ const (
 	defaultListenAddr = ":9009"
 )
 
-var version = "0.4.0"
+var version = "0.4.1"
 var debug bool
 
 func main() {

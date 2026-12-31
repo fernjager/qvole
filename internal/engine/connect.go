@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"time"
 
@@ -136,11 +137,15 @@ func ConnectPeerWithConfig(ctx context.Context, relayAddr string, code string, c
 	defer lingerCancel()
 	go lingerConfirm(lingerCtx, udpConn, relayUDPAddr, confirmMsg)
 
-	peerUDPAddr, err := net.ResolveUDPAddr("udp", peerAddrStr)
+	// Accept only a literal IP:port. The string comes from the peer, so
+	// resolving it would let the peer make this side look up, and then send
+	// hole-punch/QUIC traffic to, a hostname of its choosing.
+	peerAddrPort, err := netip.ParseAddrPort(peerAddrStr)
 	if err != nil {
 		udpConn.Close()
 		return nil, false, fmt.Errorf("resolve peer: %w", err)
 	}
+	peerUDPAddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(peerAddrPort.Addr().Unmap(), peerAddrPort.Port()))
 	if peerUDPAddr.IP == nil || peerUDPAddr.Port == 0 ||
 		peerUDPAddr.IP.IsUnspecified() || peerUDPAddr.IP.IsMulticast() ||
 		peerUDPAddr.IP.Equal(net.IPv4bcast) {

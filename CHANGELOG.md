@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-30
+
+### Security
+- Accept only a literal IP:port as the peer's address; hostnames are no longer
+  resolved.
+- Tunnel: skip DNS resolution of peer forward targets when nothing is allowed.
+- Relay: purge expired pending registrations every 5 s instead of every minute.
+- Relay: quote an unvalidated room name in a log line.
+
 ## [0.4.0] - 2026-12-23
 
 Protocol 0.4 (ALPN `qvole-v0.4`). Not compatible with 0.3: both peers must

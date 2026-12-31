@@ -108,6 +108,11 @@ func (a TunnelAllow) ForwardIPs(ctx context.Context, addr string) (ips []net.IP,
 	if err != nil {
 		return nil, "", false
 	}
+	// Nothing can match: reject before resolving, so a peer cannot make this
+	// side look up names of its choosing when no forward target is allowed.
+	if !a.All && (len(a.Forward) == 0 || (a.resolved && len(a.forwardRules) == 0)) {
+		return nil, "", false
+	}
 	all := resolveAllIPs(ctx, host)
 	if len(all) == 0 {
 		return nil, "", false

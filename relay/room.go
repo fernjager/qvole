@@ -798,9 +798,13 @@ func cleanupRegs(ctx context.Context) {
 				sh.mu.Unlock()
 			}
 			dropLogLimiter.cleanupStale(dropLogInterval * 2)
+			// Pending registrations expire after pendingRegTTL (5 s). Purge
+			// them on this tick, not the room tick: left for a minute, expired
+			// entries keep counting against the pending budgets, so a slow
+			// flood could hold those full and lock out new registrations.
+			removeStalePendingRegs(time.Now())
 		case <-roomTick.C:
 			evictStaleRoomsAll()
-			removeStalePendingRegs(time.Now())
 		}
 	}
 }
